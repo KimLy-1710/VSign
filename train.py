@@ -12,7 +12,7 @@ Chia tập:
 
 Cách dùng:
   python train.py --model lstm --features pose_hands      # một thí nghiệm
-  python train.py --all                                   # 3 mô hình × 2 bộ đặc trưng = 6 thí nghiệm
+  python train.py --all                                   # 3 mô hình × 3 bộ đặc trưng = 9 thí nghiệm
   python train.py --model gru --epochs 5                  # chạy thử nhanh
 
 Kết quả mỗi thí nghiệm nằm trong runs/<thời gian>_<mô hình>_<đặc trưng>/:
@@ -141,7 +141,7 @@ class SequenceBatches:
                 super().__init__()
                 self.x, self.y, self.fs, self.bs, self.aug = x_norm, y, feature_set, batch_size, augment
                 self.rng = np.random.default_rng(seed)
-                self.allow_mirror = feature_set == "pose_hands"
+                self.allow_mirror = feature_set in ft.MIRROR_OK
                 self.order = self.rng.permutation(len(y))
 
             def __len__(self):
@@ -332,7 +332,7 @@ def run_experiment(args, model_name: str, feature_set: str, labels, samples, spl
         "tflite_ms": round(tflite_ms, 2), "tflite_kb": round(tfl.stat().st_size / 1024, 1),
         "train_minutes": round(minutes, 2),
     }
-    (out / "metrics.json").write_text(json.dumps({**metrics, "tflite_keras_agreement": agree}, indent=2),
+    (out / "metrics.json").write_text(json.dumps({**metrics, "seed": args.seed, "tflite_keras_agreement": agree}, indent=2),
                                       encoding="utf-8")
     results = Path(args.runs_dir) / "results.csv"
     new = not results.exists()
@@ -350,7 +350,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Huấn luyện mô hình nhận diện ký hiệu (LSTM / GRU / Transformer).")
     p.add_argument("--model", choices=MODELS, default="lstm")
     p.add_argument("--features", choices=tuple(ft.FEATURE_SETS), default="pose_hands")
-    p.add_argument("--all", action="store_true", help="chạy cả 3 mô hình × 2 bộ đặc trưng")
+    p.add_argument("--all", action="store_true", help="chạy cả 3 mô hình × mọi bộ đặc trưng")
     p.add_argument("--data-dir", default=str(ROOT / "data"))
     p.add_argument("--labels", default=str(ROOT / "labels.json"))
     p.add_argument("--runs-dir", default=str(ROOT / "runs"))

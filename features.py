@@ -9,6 +9,10 @@ Các bước:
   2. Chọn bộ đặc trưng:
        "full"        → giữ đủ 1662 số
        "pose_hands"  → bỏ 1404 số của khuôn mặt, còn 258 (132 pose + 126 hai tay)
+       "upper_xy"    → chỉ (x, y) của 23 điểm pose thân trên (0–22) và hai tay, còn 130 (46 + 84).
+                       Bỏ z (độ sâu MediaPipe ước lượng), visibility và hông/chân (nằm ngoài khung hình, MediaPipe
+                       chỉ đoán): các số này chiếm phần lớn độ lớn của vector nhưng đổi theo người/camera chứ
+                       không theo ký hiệu.
 Điểm không phát hiện được (toàn số 0) vẫn giữ là 0 sau chuẩn hóa.
 """
 from __future__ import annotations
@@ -20,7 +24,10 @@ POSE_DIM, FACE_DIM, HAND_DIM = N_POSE * 4, N_FACE * 3, N_HAND * 3
 RAW_DIM = POSE_DIM + FACE_DIM + 2 * HAND_DIM          # 1662
 SEQUENCE_LENGTH = 30
 
-FEATURE_SETS = {"full": RAW_DIM, "pose_hands": POSE_DIM + 2 * HAND_DIM}   # 1662, 258
+N_UPPER = 23                                           # pose 0–22: mặt, vai, tay; 23–32 là hông/chân
+FEATURE_SETS = {"full": RAW_DIM, "pose_hands": POSE_DIM + 2 * HAND_DIM,
+                "upper_xy": 2 * (N_UPPER + 2 * N_HAND)}   # 1662, 258, 130
+MIRROR_OK = ("pose_hands", "upper_xy")                 # bộ không chứa lưới mặt thì lật gương được
 
 L_SHOULDER, R_SHOULDER = 11, 12
 # cặp điểm pose trái/phải (dùng khi lật gương)
@@ -74,6 +81,11 @@ def select(seq: np.ndarray, feature_set: str) -> np.ndarray:
         return seq
     if feature_set == "pose_hands":
         return np.concatenate([seq[:, :POSE_DIM], seq[:, POSE_DIM + FACE_DIM:]], axis=1)
+    if feature_set == "upper_xy":
+        t = seq.shape[0]
+        pose = seq[:, :POSE_DIM].reshape(t, N_POSE, 4)[:, :N_UPPER, :2]
+        hands = seq[:, POSE_DIM + FACE_DIM:].reshape(t, 2 * N_HAND, 3)[:, :, :2]
+        return np.concatenate([pose.reshape(t, -1), hands.reshape(t, -1)], axis=1)
     raise ValueError(f"feature_set không hợp lệ: {feature_set}")
 
 

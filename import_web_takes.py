@@ -51,6 +51,9 @@ import numpy as np
 
 import collect_data as cd
 import keypoints as kp
+# hằng số và hàm cắt ký hiệu dùng chung với infer_live.py (import lại ở đây để code cũ vẫn gọi iw.activity, iw.ACTIVE_SW...)
+from segment import (ACTIVE_SW, EDGE_S, LEAD_FRAMES, MIN_ACTIVE_S, MIN_SIGN_S, REST_DEPTH,  # noqa: F401
+                     TAIL_FRAMES, active_frames, activity, pick_indices, sign_window)
 
 ROOT = Path(__file__).resolve().parent
 NAME_RE = re.compile(r"^([a-z0-9]+)_s([12])_(\d{2})_([a-z0-9_]+)_(\d{8}-\d{6}-\d{3})$")
@@ -58,15 +61,6 @@ LOG_FIELDS = ["zip", "status", "reason", "file", "hand_ratio", "pose_ratio", "sh
               "method", "sign_start_s", "sign_end_s", "window_start_s", "window_end_s", "clip_s"]
 REJECTED_DIR = "_rejected"
 FRAME_MS = round(1000 / kp.CAPTURE_FPS)   # timestamp cho chế độ VIDEO, giống nhịp chụp của web app
-
-# Cắt từ video. Đo trên 931 mẫu ViSL của 30 ký hiệu (cùng cách đo hoạt động, theo vai): ký hiệu chiếm trung vị
-# 22/30 khung, trước đó ~3 khung nghỉ, sau đó ~4 khung nghỉ.
-REST_DEPTH = 0.8          # cổ tay thấp hơn đường vai ≥ 0,8 độ rộng vai = tư thế nghỉ (như webapp/config.js)
-ACTIVE_SW = 0.3           # cổ tay rời vị trí nghỉ hơn 0,3 độ rộng vai = đang làm ký hiệu
-LEAD_FRAMES, TAIL_FRAMES = 3, 4
-EDGE_S = 0.15             # ký hiệu còn diễn ra trong 0,15 s đầu/cuối clip = bị cắt
-MIN_SIGN_S = 0.3          # ngắn hơn: nhiễu, không phải ký hiệu
-MIN_ACTIVE_S = 0.1        # đợt "rời nghỉ" ngắn hơn (một hai khung nhiễu) không tính là ký hiệu
 
 
 def read_log(path: Path) -> set[str]:
@@ -128,45 +122,6 @@ def read_video(name: str, data: bytes) -> tuple[list[np.ndarray], np.ndarray]:
     return frames, ts
 
 
-def activity(seq: np.ndarray) -> np.ndarray | None:
-    """Mức rời tư thế nghỉ của mỗi khung: khoảng cách lớn nhất của hai cổ tay so với vị trí nghỉ, theo độ rộng vai.
-    Vị trí cổ tay tính so với giữa hai vai trong CÙNG khung (chia cho độ rộng vai của khung đó), nên camera tự zoom/lia
-    (ví dụ tự động căn khung của Windows) hay người hơi lắc không bị tính là làm ký hiệu. Vị trí nghỉ = trung vị các
-    khung có cả hai cổ tay thấp hơn vai ≥ REST_DEPTH. None nếu không thấy khung nghỉ nào."""
-    P = seq[:, :kp.N_POSE * 4].reshape(len(seq), kp.N_POSE, 4)
-    seen = P[:, 11, 3] > 0
-    if seen.sum() < 2:
-        return None
-    sw = np.linalg.norm(P[:, 11, :2] - P[:, 12, :2], axis=1)
-    sw[~seen | (sw <= 0)] = np.nan
-    rel = (P[:, [15, 16], :2] - ((P[:, 11, :2] + P[:, 12, :2]) / 2)[:, None, :]) / sw[:, None, None]
-    rest = seen & (np.nan_to_num(rel[:, :, 1], nan=-1).min(1) >= REST_DEPTH)
-    if rest.sum() < 2:
-        return None
-    base = np.nanmedian(rel[rest], axis=0)
-    a = np.linalg.norm(rel - base, axis=2).max(1)
-    a[~seen] = np.nan
-    return a
-
-
-def active_frames(a: np.ndarray, ts: np.ndarray) -> np.ndarray:
-    """Chỉ số các khung đang làm ký hiệu, bỏ các đợt ngắn hơn MIN_ACTIVE_S (nhiễu nhận diện một hai khung)."""
-    on = np.nan_to_num(a) > ACTIVE_SW
-    keep = np.zeros_like(on)
-    i = 0
-    while i < len(on):
-        if on[i]:
-            j = i
-            while j + 1 < len(on) and on[j + 1]:
-                j += 1
-            if ts[j] - ts[i] >= MIN_ACTIVE_S:
-                keep[i:j + 1] = True
-            i = j + 1
-        else:
-            i += 1
-    return np.flatnonzero(keep)
-
-
 def drop_before_red(on: np.ndarray, ts: np.ndarray, t_red: float | None) -> np.ndarray:
     """Bỏ các đợt rời nghỉ đã kết thúc trước lúc khung chuyển đỏ (t_red, giây từ đầu clip): đó là người quay nhích
     hay chỉnh tay trong lúc đếm ngược, không phải ký hiệu. Đợt bắt đầu sớm nhưng kéo dài qua khung đỏ vẫn giữ."""
@@ -208,13 +163,9 @@ def extract_from_video(video: tuple[str, bytes], model: Path, t_red: float | Non
         return "sign_cut_start", info
     if ts[-1] - t_off < EDGE_S:
         return "sign_cut_end", info
-    # cửa sổ quanh ký hiệu: ký hiệu chiếm (30 - LEAD - TAIL)/30 như ViSL; thiếu khung nghỉ ở mép clip thì lấy tới mép
-    core = kp.SEQUENCE_LENGTH - LEAD_FRAMES - TAIL_FRAMES
-    span = t_off - t_on
-    w0 = max(ts[0], t_on - span * LEAD_FRAMES / core)
-    w1 = min(ts[-1], t_off + span * TAIL_FRAMES / core)
+    w0, w1 = sign_window(t_on, t_off, ts[0], ts[-1])   # ký hiệu chiếm ~22–23/30 khung như ViSL
     info.update(window_start_s=f"{w0:.2f}", window_end_s=f"{w1:.2f}")
-    pick = [int(np.abs(ts - t).argmin()) for t in np.linspace(w0, w1, kp.SEQUENCE_LENGTH)]
+    pick = pick_indices(ts, w0, w1)
     ratios = [float(np.mean([flags[p][i] for p in pick])) for i in range(3)]
     return (feats[pick], *ratios, info, [frames[p] for p in pick]), info
 
