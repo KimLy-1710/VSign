@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sơ đồ đấu dây VSign</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: phiếu hướng dẫn lắp mạch, rõ ràng, kỹ thuật, không trang trí.
+   IDEA: tờ hướng dẫn đi kèm bộ kit breadboard: board thật, dây màu, từng bước đánh số.
+   PICTURE: board ESP32 DevKit nhìn từ trên, dây màu nối tới OLED, LED, buzzer và hai thanh nguồn.
+   COLOUR and TYPE: nền ngà như breadboard, PCB xanh đen, màu dây mang nghĩa; IBM Plex Sans + Plex Mono cho tên chân.
+   LAYOUT: tiêu đề ngắn, hình lớn ngay dưới, rồi bảng nối dây và các bước kiểm tra. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#f5f3ee,#121417);--ink:light-dark(#1d1f22,#e7e9ec);--mute:light-dark(#5d6168,#a2a8b0);
+ --card:light-dark(#ffffff,#1b1f24);--line:light-dark(#dcd8cf,#2c323a);
+ --pcb:light-dark(#1f2a36,#2b3a4b);--pcbink:#e8eef4;--chip:#9aa4ae;
+ --gnd:light-dark(#222,#c9ced4);--v33:#d62828;--scl:#d9a400;--sda:#2f6fde;--led:#24944a;--bz:#ee7410;
+ --warn:light-dark(#fff3e0,#2b2116);--warnb:light-dark(#f0b46a,#7a5426)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(30px,4.4vw,46px);line-height:1.05;margin:0 0 10px;text-wrap:balance}
+h2{font-size:22px;margin:0 0 12px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{color:var(--mute);font-size:17px}
+.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:18px 0 10px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
+.seg button{font:inherit;font-size:15px;border:0;background:none;color:var(--ink);padding:0 16px;min-height:44px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:600}
+.seg button:focus-visible,.legend button:focus-visible,input:focus-visible{outline:3px solid var(--sda);outline-offset:2px}
+.legend{display:flex;flex-wrap:wrap;gap:6px}
+.legend button{font:inherit;font-size:14px;display:inline-flex;gap:8px;align-items:center;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:0 12px;min-height:36px;cursor:pointer}
+.legend button[aria-pressed=true]{border-color:var(--ink);font-weight:600}
+.sw{width:18px;height:5px;border-radius:3px;background:var(--c)}
+figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:clamp(8px,2vw,20px)}
+figure svg{display:block;width:100%;height:auto}
+figcaption{color:var(--mute);font-size:14px;margin-top:8px}
+svg .w{fill:none;stroke-width:5;stroke-linecap:round;stroke-linejoin:round;transition:opacity .2s}
+svg.focus .w,svg.focus .dot{opacity:.15}svg.focus .on{opacity:1!important}
+svg text{font-family:"IBM Plex Sans",system-ui,sans-serif;fill:currentColor}
+svg .pin{font:600 11px "IBM Plex Mono",monospace;fill:var(--pcbink)}
+svg .lab{font-size:13px;font-weight:600}svg .sub{font-size:11.5px;fill:var(--mute)}
+.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:28px;margin-top:28px}
+table{width:100%;border-collapse:collapse;font-size:15px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+td .sw{display:inline-block;margin-right:8px;vertical-align:middle}
+.note{background:var(--warn);border:1px solid var(--warnb);border-radius:12px;padding:14px 16px;margin-top:18px}
+.note h3{margin:0 0 6px;font-size:17px}.note p{margin:0 0 8px;font-size:15px}.note p:last-child{margin:0}
+ol.steps{list-style:none;padding:0;margin:0;counter-reset:s}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line)}
+ol.steps input{width:22px;height:22px;margin:3px 0 0 8px;accent-color:var(--led)}
+ol.steps label{cursor:pointer}ol.steps label b::before{content:counter(s) ". "}
+ol.steps li.done label{color:var(--mute);text-decoration:line-through}
+.small{font-size:14px;color:var(--mute)}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){svg .w{transition:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main class="band">
+<h1>Sơ đồ đấu dây thiết bị VSign</h1>
+<p class="lede">ESP32 DevKit với màn hình OLED 1,3", LED và buzzer, đúng chân trong <span class="mono">firmware/include/config.h</span>. Không cần điện trở và không cần lắp nút bấm.</p>
+
+<div class="bar">
+ <div class="seg" role="group" aria-label="Loại buzzer">
+  <button type="button" id="bz2" aria-pressed="true">Buzzer 2 chân</button>
+  <button type="button" id="bz3" aria-pressed="false">Module buzzer 3 chân</button>
+ </div>
+ <div class="legend" id="legend" aria-label="Làm nổi một dây"></div>
+</div>
+
+<figure>
+<svg id="sch" viewBox="150 0 690 640" role="img" aria-label="ESP32 nối OLED qua GPIO21, GPIO22 và 3V3; LED nối GPIO4; buzzer nối GPIO25; mọi GND nối chung thanh GND của breadboard.">
+ <!-- thanh nguồn breadboard -->
+ <g class="w" data-k="v33"><path d="M225 580 H760" stroke="var(--v33)" stroke-width="7"/></g>
+ <g class="w" data-k="gnd"><path d="M175 605 H785" stroke="var(--gnd)" stroke-width="7"/></g>
+ <text x="250" y="573" class="sub">thanh + (3V3)</text>
+ <text x="175" y="628" class="sub">thanh − (GND) của breadboard</text>
+
+ <!-- dây -->
+ <g class="w" data-k="scl"><path d="M566 184 H660 V82" stroke="var(--scl)"/></g>
+ <g class="w" data-k="sda"><path d="M566 256 H700 V82" stroke="var(--sda)"/></g>
+ <g class="w" data-k="v33"><path d="M566 496 H610 V580" stroke="var(--v33)"/><path d="M740 82 V580" stroke="var(--v33)"/></g>
+ <g class="w" data-k="gnd"><path d="M780 82 V605" stroke="var(--gnd)"/><path d="M394 472 H360 V572 A8 8 0 0 0 360 588 V605" stroke="var(--gnd)"/><path d="M640 436 V472 H566" stroke="var(--gnd)"/></g>
+ <g class="w" data-k="led"><path d="M566 400 H640 V410" stroke="var(--led)"/></g>
+ <g class="w bz2" data-k="bz"><path d="M394 328 H300 V400 H230 V382" stroke="var(--bz)"/></g>
+ <g class="w bz2" data-k="gnd"><path d="M200 382 V605" stroke="var(--gnd)"/></g>
+ <g class="w bz3" data-k="bz" style="display:none"><path d="M394 328 H300 V400 H265 V382" stroke="var(--bz)"/></g>
+ <g class="w bz3" data-k="v33" style="display:none"><path d="M230 382 V580" stroke="var(--v33)"/></g>
+ <g class="w bz3" data-k="gnd" style="display:none"><path d="M195 382 V605" stroke="var(--gnd)"/></g>
+
+ <!-- điểm nối -->
+ <g class="dot" fill="currentColor"><circle cx="360" cy="605" r="5"/><circle cx="780" cy="605" r="5"/><circle cx="610" cy="580" r="5"/><circle cx="740" cy="580" r="5"/></g>
+ <g class="dot bz2" fill="currentColor"><circle cx="200" cy="605" r="5"/></g>
+ <g class="dot bz3" fill="currentColor" style="display:none"><circle cx="195" cy="605" r="5"/><circle cx="230" cy="580" r="5"/></g>
+
+ <!-- ESP32 DevKit -->
+ <rect x="380" y="100" width="200" height="450" rx="10" fill="var(--pcb)"/>
+ <rect x="415" y="110" width="130" height="34" rx="3" fill="#3b4a5a"/>
+ <path d="M425 127 h12 v-10 h12 v20 h12 v-20 h12 v20 h12 v-20 h12 v20 h12 v-10 h12" fill="none" stroke="#c9a54a" stroke-width="2"/>
+ <rect x="440" y="200" width="80" height="110" rx="4" fill="#cfd5db"/>
+ <text x="480" y="250" text-anchor="middle" style="fill:#1f2a36;font:700 13px 'IBM Plex Sans',sans-serif">ESP32</text>
+ <text x="480" y="268" text-anchor="middle" style="fill:#45525f;font:500 10px 'IBM Plex Mono',monospace">WROOM-32</text>
+ <rect x="455" y="550" width="50" height="22" rx="3" fill="#a9b1b9"/>
+ <text x="480" y="565" text-anchor="middle" style="fill:#1f2a36;font:600 10px 'IBM Plex Mono',monospace">USB</text>
+ <rect x="408" y="512" width="22" height="14" rx="3" fill="#cfd5db"/><text x="419" y="541" class="pin" text-anchor="middle">EN</text>
+ <rect x="530" y="512" width="22" height="14" rx="3" fill="#ffd166"/><text x="541" y="541" class="pin" text-anchor="middle">BOOT</text>
+ <circle cx="520" cy="424" r="6" fill="#4ea8ff"/>
+ <g id="pins"></g>
+
+ <!-- OLED -->
+ <rect x="620" y="8" width="200" height="86" rx="6" fill="#2a5aa8"/>
+ <rect x="636" y="16" width="168" height="40" rx="3" fill="#0b0d10"/>
+ <text x="720" y="41" text-anchor="middle" style="fill:#9fd3ff;font:600 13px 'IBM Plex Sans',sans-serif">OLED 1,3"</text>
+ <g fill="#e8eef4" style="font:600 10.5px 'IBM Plex Mono',monospace" text-anchor="middle"><text x="660" y="74">SCL</text><text x="700" y="74">SDA</text><text x="740" y="74">VCC</text><text x="780" y="74">GND</text></g>
+ <g fill="#d6b65a"><circle cx="660" cy="82" r="5"/><circle cx="700" cy="82" r="5"/><circle cx="740" cy="82" r="5"/><circle cx="780" cy="82" r="5"/></g>
+ <text x="610" y="34" class="sub" text-anchor="end">thứ tự chân OLED</text><text x="610" y="49" class="sub" text-anchor="end">tuỳ hãng: dò chữ in</text>
+
+ <!-- LED -->
+ <path d="M628 410 H652 L640 432 Z" fill="var(--led)"/><path d="M627 434 H653" stroke="var(--led)" stroke-width="3"/>
+ <path d="M656 414 l9 -7 M660 422 l9 -7" stroke="var(--led)" stroke-width="2"/>
+ <text x="672" y="418" class="lab">LED</text>
+ <text x="672" y="434" class="sub">chân dài +</text>
+
+ <!-- buzzer 2 chân -->
+ <g class="bz2">
+  <circle cx="215" cy="330" r="38" fill="#1b1b1b"/><circle cx="215" cy="330" r="6" fill="#444"/>
+  <text x="243" y="309" style="fill:#fff;font:700 15px sans-serif">+</text>
+  <path d="M200 362 V382 M230 362 V382" stroke="#9aa4ae" stroke-width="3"/>
+  <text x="215" y="276" class="lab" text-anchor="middle">Buzzer</text>
+  <text x="238" y="398" class="sub">+</text><text x="186" y="398" class="sub">−</text>
+ </g>
+ <!-- module 3 chân -->
+ <g class="bz3" style="display:none">
+  <rect x="165" y="292" width="125" height="76" rx="6" fill="#1d6b3a"/><circle cx="215" cy="324" r="22" fill="#1b1b1b"/>
+  <g fill="#e8eef4" style="font:600 10px 'IBM Plex Mono',monospace" text-anchor="middle"><text x="195" y="362">GND</text><text x="230" y="362">VCC</text><text x="265" y="362">I/O</text></g>
+  <path d="M195 368 V382 M230 368 V382 M265 368 V382" stroke="#9aa4ae" stroke-width="3"/>
+  <text x="228" y="280" class="lab" text-anchor="middle">Module buzzer</text>
+ </g>
+</svg>
+<figcaption>Bố cục chân theo ESP32 DevKit V1 loại 30 chân, nhìn từ mặt có linh kiện, cổng USB ở dưới. Board 38 chân xếp khác, nên hãy dò theo chữ in cạnh chân (D21, G21 hay IO21 đều là GPIO21). Bấm một màu dây để làm nổi riêng dây đó.</figcaption>
+</figure>
+
+<div class="grid">
+<section>
+ <h2>Bảng nối dây</h2>
+ <table class="stack">
+  <thead><tr><th>Linh kiện</th><th>Chân linh kiện</th><th>Chân ESP32</th></tr></thead>
+  <tbody id="rows"></tbody>
+ </table>
+ <div class="note">
+  <h3>Không có điện trở thì sao?</h3>
+  <p><b>LED:</b> cắm thẳng GPIO4 vào chân dài, chân ngắn vào GND. Firmware đã đặt GPIO4 ở mức dòng ra yếu nhất (khoảng 5 mA), nên LED sáng mờ hơn bình thường nhưng đỡ quá dòng. Cách này chỉ nên dùng tạm để demo; khi có điện trở 220–330 Ω thì lắp nối tiếp với LED. Nếu chưa muốn cắm LED ngoài, <b>LED xanh trên board (GPIO2)</b> đã nháy cùng lúc rồi.</p>
+  <p><b>Buzzer:</b> không cần điện trở. Nếu buzzer kêu yếu, hoặc ESP32 tự khởi động lại khi buzzer kêu, thì buzzer kéo quá dòng chân GPIO: cần thêm transistor NPN (S8050, 2N2222).</p>
+ </div>
+</section>
+<section>
+ <h2>Các bước lắp</h2>
+ <ol class="steps" id="steps"></ol>
+ <p class="small" style="margin-top:10px">Dấu tick được nhớ trên trình duyệt này.</p>
+</section>
+</div>
+</main>
+
+<script>
+{
+const L=['EN','VP','VN','D34','D35','D32','D33','D25','D26','D27','D14','D12','D13','GND','VIN'];
+const R=['D23','D22','TX0','RX0','D21','D19','D18','D5','TX2','RX2','D4','D2','D15','GND','3V3'];
+const used={D25:'bz',D22:'scl',D21:'sda',D4:'led',GND:'gnd','3V3':'v33'};
+const col={scl:'var(--scl)',sda:'var(--sda)',v33:'var(--v33)',gnd:'var(--gnd)',led:'var(--led)',bz:'var(--bz)'};
+const pinSvg=(name,x,y,side,i)=>{
+ const k=(name==='GND'&&side==='L'&&i!==13)?null:used[name];
+ const tx=side==='L'?x+14:x-14, a=side==='L'?'start':'end';
+ return `<circle cx="${x}" cy="${y}" r="5" fill="${k?col[k]:'#c9a54a'}" stroke="#0b0d10" stroke-width="1"/>`+
+  `<text x="${tx}" y="${y+4}" class="pin" text-anchor="${a}"${k?' style="fill:#ffe9a8"':''}>${name}</text>`};
+document.getElementById('pins').innerHTML=
+ L.map((n,i)=>pinSvg(n,394,160+i*24,'L',i)).join('')+R.map((n,i)=>pinSvg(n,566,160+i*24,'R',i)).join('');
+
+const wires=[['scl','SCL (vàng)'],['sda','SDA (xanh dương)'],['v33','3V3 (đỏ)'],['gnd','GND (đen)'],['led','LED (xanh lá)'],['bz','Buzzer (cam)']];
+const sch=document.getElementById('sch'),leg=document.getElementById('legend');
+leg.innerHTML=wires.map(([k,t])=>`<button type="button" data-k="${k}" aria-pressed="false"><span class="sw" style="--c:${col[k]}"></span>${t}</button>`).join('');
+leg.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;
+ const on=b.getAttribute('aria-pressed')!=='true';
+ leg.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed','false'));
+ sch.querySelectorAll('.w').forEach(g=>g.classList.toggle('on',on&&g.dataset.k===b.dataset.k));
+ sch.classList.toggle('focus',on);
+ if(on)b.setAttribute('aria-pressed','true');
+});
+
+const rows2=[['OLED','SCL','GPIO22','scl'],['OLED','SDA','GPIO21','sda'],['OLED','VCC','3V3 (qua thanh +)','v33'],['OLED','GND','GND (qua thanh −)','gnd'],
+ ['LED','Chân dài (+)','GPIO4','led'],['LED','Chân ngắn (−)','GND (chân GND phải)','gnd']];
+const bz={2:[['Buzzer','+ (chân dài)','GPIO25','bz'],['Buzzer','− (chân ngắn)','GND (qua thanh −)','gnd']],
+ 3:[['Module buzzer','I/O (hoặc S)','GPIO25','bz'],['Module buzzer','VCC','3V3 (qua thanh +)','v33'],['Module buzzer','GND','GND (qua thanh −)','gnd']]};
+const extra=[['ESP32','GND (bên trái)','Thanh − của breadboard','gnd'],['ESP32','3V3','Thanh + của breadboard','v33'],['Nút bấm','Nút BOOT có sẵn','GPIO0, không cần cắm','']];
+const steps={2:[['Rút cáp USB','Không cắm dây khi ESP32 đang có điện.'],
+ ['Nối hai thanh nguồn','Chân GND bên trái của ESP32 vào thanh −, chân 3V3 vào thanh +.'],
+ ['Kiểm tra OLED','VCC vào thanh +, GND vào thanh −, SDA vào GPIO21, SCL vào GPIO22. Dò theo chữ in trên OLED, đừng theo vị trí chân.'],
+ ['Cắm LED','Chân dài vào GPIO4, chân ngắn vào chân GND bên phải ESP32.'],
+ ['Cắm buzzer','Chân + (dài, hoặc có dấu + trên thân) vào GPIO25, chân − vào thanh −. Bóc tem dán trên lỗ loa nếu còn.'],
+ ['Cắm USB, chạy hwtest','LED nháy 5 lần, buzzer kêu hai kiểu. Báo lại kiểu nào kêu rõ.']]};
+steps[3]=steps[2].map((s,i)=>i===4?['Cắm module buzzer','I/O vào GPIO25, VCC vào thanh +, GND vào thanh −. Nếu buzzer kêu ngay khi cấp điện, đổi BUZZER_ON thành LOW.']:s);
+
+let saved={};try{saved=JSON.parse(localStorage.getItem('vsign-wiring')||'{}')}catch(e){}
+const save=()=>{try{localStorage.setItem('vsign-wiring',JSON.stringify(saved))}catch(e){}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let type=saved.type===3?3:2;
+function render(){
+ document.getElementById('bz2').setAttribute('aria-pressed',type===2);
+ document.getElementById('bz3').setAttribute('aria-pressed',type===3);
+ sch.querySelectorAll('.bz2').forEach(g=>g.style.display=type===2?'':'none');
+ sch.querySelectorAll('.bz3').forEach(g=>g.style.display=type===3?'':'none');
+ document.getElementById('rows').innerHTML=[...rows2,...bz[type],...extra].map(([a,b,c,k])=>
+  `<tr><td>${esc(a)}</td><td>${k?`<span class="sw" style="--c:${col[k]}"></span>`:''}${esc(b)}</td><td class="mono">${esc(c)}</td></tr>`).join('');
+ const done=saved['s'+type]||[];
+ document.getElementById('steps').innerHTML=steps[type].map(([t,d],i)=>
+  `<li class="${done.includes(i)?'done':''}"><input type="checkbox" id="st${i}" data-i="${i}"${done.includes(i)?' checked':''}><label for="st${i}"><b>${esc(t)}</b><br><span class="small">${esc(d)}</span></label></li>`).join('');
+}
+document.getElementById('bz2').onclick=()=>{type=2;saved.type=2;save();render()};
+document.getElementById('bz3').onclick=()=>{type=3;saved.type=3;save();render()};
+document.getElementById('steps').addEventListener('change',e=>{
+ const i=+e.target.dataset.i,k='s'+type,a=new Set(saved[k]||[]);
+ e.target.checked?a.add(i):a.delete(i);saved[k]=[...a];save();
+ e.target.closest('li').classList.toggle('done',e.target.checked);
+});
+render();
+}
+</script>
+</body>
+</html>

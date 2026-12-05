@@ -1,0 +1,373 @@
+[
+ {
+  "id": "vsign_tab",
+  "type": "tab",
+  "label": "VSign - Báo động",
+  "disabled": false,
+  "info": "Cảnh báo khẩn cấp từ thiết bị ESP32 (topic vsign/alert) và xác nhận từ dashboard (vsign/alert/ack)."
+ },
+ {
+  "id": "vsign_broker",
+  "type": "mqtt-broker",
+  "name": "Mosquitto (laptop)",
+  "broker": "localhost",
+  "port": "1883",
+  "clientid": "",
+  "autoConnect": true,
+  "usetls": false,
+  "protocolVersion": "4",
+  "keepalive": "60",
+  "cleansession": true,
+  "autoUnsubscribe": true,
+  "birthTopic": "",
+  "birthQos": "0",
+  "birthRetain": "false",
+  "birthPayload": "",
+  "birthMsg": {},
+  "closeTopic": "",
+  "closeQos": "0",
+  "closeRetain": "false",
+  "closePayload": "",
+  "closeMsg": {},
+  "willTopic": "",
+  "willQos": "0",
+  "willRetain": "false",
+  "willPayload": "",
+  "willMsg": {},
+  "userProps": "",
+  "sessionExpiry": ""
+ },
+ {
+  "id": "vsign_ui_tab",
+  "type": "ui_tab",
+  "name": "VSign",
+  "icon": "dashboard",
+  "order": 1,
+  "disabled": false,
+  "hidden": false
+ },
+ {
+  "id": "vsign_ui_alert",
+  "type": "ui_group",
+  "name": "Báo động khẩn cấp",
+  "tab": "vsign_ui_tab",
+  "order": 1,
+  "disp": true,
+  "width": "8",
+  "collapse": false,
+  "className": ""
+ },
+ {
+  "id": "vsign_ui_sys",
+  "type": "ui_group",
+  "name": "Hệ thống",
+  "tab": "vsign_ui_tab",
+  "order": 2,
+  "disp": true,
+  "width": "6",
+  "collapse": false,
+  "className": ""
+ },
+ {
+  "id": "in_alert",
+  "type": "mqtt in",
+  "z": "vsign_tab",
+  "name": "vsign/alert",
+  "topic": "vsign/alert",
+  "qos": "1",
+  "datatype": "json",
+  "broker": "vsign_broker",
+  "nl": false,
+  "rap": true,
+  "rh": 0,
+  "inputs": 0,
+  "x": 120,
+  "y": 100,
+  "wires": [
+   [
+    "fn_alert"
+   ]
+  ]
+ },
+ {
+  "id": "fn_alert",
+  "type": "function",
+  "z": "vsign_tab",
+  "name": "Xử lý cảnh báo",
+  "func": "// vsign/alert -> [trạng thái, thông báo bật lên, nhật ký]\nconst a = msg.payload;\nif (!a || typeof a !== 'object' || !a.state) return null;\nconst names = {\n    idle: '<span style=\"color:#2e7d32\">Bình thường</span>',\n    active: '<b style=\"color:#c62828\">⚠ ĐANG BÁO ĐỘNG</b>',\n    silenced: '<b style=\"color:#ef6c00\">Đã tắt chuông, chờ xác nhận</b>'\n};\nconst byName = {button: 'nút trên thiết bị', dashboard: 'dashboard', timeout: 'hết thời gian'};\nconst what = a.source === 'button' ? 'nút SOS' : `ký hiệu \"${a.text}\" (${Math.round((a.confidence || 0) * 100)}%)`;\nconst state = {payload: (names[a.state] || a.state) + (a.state !== 'idle' ? ` — ${what}` : '')};\n\nlet toast = null;\nif (a.state === 'active' && (a.event === 'triggered' || a.event === 'sync' || msg.retain)) {\n    toast = {topic: '⚠ BÁO ĐỘNG KHẨN CẤP', payload: `Thiết bị ${a.device}: ${what}. Người dùng cần hỗ trợ ngay!`};\n}\n\n// Bản tin retained (cũ, nhận lại khi Node-RED khởi động) chỉ cập nhật trạng thái, không ghi nhật ký.\nconst log = context.get('log') || [];\nif (!msg.retain) {\n    const t = new Date().toLocaleTimeString('vi-VN');\n    let line = null;\n    if (a.event === 'triggered') line = `${t} — BÁO ĐỘNG: ${what}`;\n    else if (a.event === 'repeat') line = `${t} — ${a.text} lặp lại (lần ${a.count})`;\n    else if (a.event === 'silenced') line = `${t} — tắt chuông sau ${a.active_s} s, chưa ai xác nhận`;\n    else if (a.event === 'ack') line = `${t} — đã xác nhận bởi ${byName[a.by] || a.by} sau ${a.active_s} s`;\n    if (line) {\n        log.unshift(line);\n        log.length = Math.min(log.length, 15);\n        context.set('log', log);\n    }\n}\nreturn [state, toast, {payload: log}];",
+  "outputs": 3,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 330,
+  "y": 100,
+  "wires": [
+   [
+    "ui_state"
+   ],
+   [
+    "ui_toast"
+   ],
+   [
+    "ui_log"
+   ]
+  ]
+ },
+ {
+  "id": "ui_state",
+  "type": "ui_text",
+  "z": "vsign_tab",
+  "group": "vsign_ui_alert",
+  "order": 1,
+  "width": 0,
+  "height": 0,
+  "name": "",
+  "label": "Trạng thái",
+  "format": "{{msg.payload}}",
+  "layout": "row-spread",
+  "className": "",
+  "style": false,
+  "font": "",
+  "fontSize": "",
+  "color": "#000000",
+  "x": 560,
+  "y": 60,
+  "wires": []
+ },
+ {
+  "id": "ui_toast",
+  "type": "ui_toast",
+  "z": "vsign_tab",
+  "position": "dialog",
+  "displayTime": "3",
+  "highlight": "red",
+  "sendall": true,
+  "outputs": 1,
+  "ok": "Xác nhận",
+  "cancel": "Đóng",
+  "raw": false,
+  "className": "",
+  "topic": "",
+  "name": "Hộp thoại báo động",
+  "x": 580,
+  "y": 100,
+  "wires": [
+   [
+    "fn_ack"
+   ]
+  ]
+ },
+ {
+  "id": "ui_log",
+  "type": "ui_template",
+  "z": "vsign_tab",
+  "group": "vsign_ui_alert",
+  "name": "Nhật ký cảnh báo",
+  "order": 3,
+  "width": 0,
+  "height": 0,
+  "format": "<div ng-if=\"!msg.payload.length\" style=\"opacity:.6\">Chưa có cảnh báo</div>\n<ul style=\"margin:0;padding-left:18px\">\n  <li ng-repeat=\"l in msg.payload track by $index\">{{l}}</li>\n</ul>",
+  "storeOutMessages": true,
+  "fwdInMessages": false,
+  "resendOnRefresh": true,
+  "templateScope": "local",
+  "className": "",
+  "x": 570,
+  "y": 140,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "ui_ack_btn",
+  "type": "ui_button",
+  "z": "vsign_tab",
+  "name": "",
+  "group": "vsign_ui_alert",
+  "order": 2,
+  "width": 0,
+  "height": 0,
+  "passthru": false,
+  "label": "Xác nhận báo động",
+  "tooltip": "",
+  "color": "white",
+  "bgcolor": "#c62828",
+  "className": "",
+  "icon": "check",
+  "payload": "Xác nhận",
+  "payloadType": "str",
+  "topic": "",
+  "topicType": "str",
+  "x": 150,
+  "y": 180,
+  "wires": [
+   [
+    "fn_ack"
+   ]
+  ]
+ },
+ {
+  "id": "fn_ack",
+  "type": "function",
+  "z": "vsign_tab",
+  "name": "Gửi xác nhận",
+  "func": "// Chỉ nút \"Xác nhận\" trong hộp thoại mới gửi xác nhận về thiết bị\nif (msg.payload !== 'Xác nhận') return null;\nreturn {payload: {by: 'dashboard'}};",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 790,
+  "y": 180,
+  "wires": [
+   [
+    "out_ack"
+   ]
+  ]
+ },
+ {
+  "id": "out_ack",
+  "type": "mqtt out",
+  "z": "vsign_tab",
+  "name": "vsign/alert/ack (không retain)",
+  "topic": "vsign/alert/ack",
+  "qos": "1",
+  "retain": "false",
+  "respTopic": "",
+  "contentType": "",
+  "userProps": "",
+  "correl": "",
+  "expiry": "",
+  "broker": "vsign_broker",
+  "x": 1020,
+  "y": 180,
+  "wires": []
+ },
+ {
+  "id": "in_status",
+  "type": "mqtt in",
+  "z": "vsign_tab",
+  "name": "vsign/device/+/status",
+  "topic": "vsign/device/+/status",
+  "qos": "1",
+  "datatype": "utf8",
+  "broker": "vsign_broker",
+  "nl": false,
+  "rap": true,
+  "rh": 0,
+  "inputs": 0,
+  "x": 150,
+  "y": 280,
+  "wires": [
+   [
+    "fn_status"
+   ]
+  ]
+ },
+ {
+  "id": "fn_status",
+  "type": "function",
+  "z": "vsign_tab",
+  "name": "Thiết bị online?",
+  "func": "const id = msg.topic.split('/')[2];\nconst on = msg.payload === 'online';\nconst devs = context.get('devs') || {};\ndevs[id] = on;\ncontext.set('devs', devs);\nmsg.payload = Object.entries(devs)\n    .map(([d, o]) => `${d}: ${o ? '<span style=\"color:#2e7d32\">● online</span>' : '<span style=\"color:#c62828\">● offline</span>'}`)\n    .join('<br>');\nreturn msg;",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 370,
+  "y": 280,
+  "wires": [
+   [
+    "ui_status"
+   ]
+  ]
+ },
+ {
+  "id": "ui_status",
+  "type": "ui_text",
+  "z": "vsign_tab",
+  "group": "vsign_ui_sys",
+  "order": 1,
+  "width": 0,
+  "height": 0,
+  "name": "",
+  "label": "Thiết bị",
+  "format": "{{msg.payload}}",
+  "layout": "row-spread",
+  "className": "",
+  "style": false,
+  "font": "",
+  "fontSize": "",
+  "color": "#000000",
+  "x": 560,
+  "y": 280,
+  "wires": []
+ },
+ {
+  "id": "in_pred",
+  "type": "mqtt in",
+  "z": "vsign_tab",
+  "name": "sign/prediction",
+  "topic": "sign/prediction",
+  "qos": "1",
+  "datatype": "json",
+  "broker": "vsign_broker",
+  "nl": false,
+  "rap": true,
+  "rh": 0,
+  "inputs": 0,
+  "x": 130,
+  "y": 340,
+  "wires": [
+   [
+    "fn_pred"
+   ]
+  ]
+ },
+ {
+  "id": "fn_pred",
+  "type": "function",
+  "z": "vsign_tab",
+  "name": "Định dạng ký hiệu",
+  "func": "const p = msg.payload;\nif (!p || !p.text) return null;\nmsg.payload = `${p.text} — ${Math.round((p.confidence || 0) * 100)}%${p.sure ? '' : ' (không chắc)'}`;\nreturn msg;",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 370,
+  "y": 340,
+  "wires": [
+   [
+    "ui_pred"
+   ]
+  ]
+ },
+ {
+  "id": "ui_pred",
+  "type": "ui_text",
+  "z": "vsign_tab",
+  "group": "vsign_ui_sys",
+  "order": 2,
+  "width": 0,
+  "height": 0,
+  "name": "",
+  "label": "Ký hiệu gần nhất",
+  "format": "{{msg.payload}}",
+  "layout": "row-spread",
+  "className": "",
+  "style": false,
+  "font": "",
+  "fontSize": "",
+  "color": "#000000",
+  "x": 580,
+  "y": 340,
+  "wires": []
+ }
+]
