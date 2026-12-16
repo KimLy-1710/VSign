@@ -37,7 +37,7 @@ Trình duyệt thành viên ──(Apps Script)──────────►
 4. Chọn **Deploy → New deployment → Web app**, đặt *Execute as* là **Me** và *Who has access* là **Anyone**. Cấp quyền khi Google hỏi: script chỉ ghi vào Drive của bạn.
 5. Chép **Web app URL**, có dạng `https://script.google.com/macros/s/…/exec`. Mở URL đó trên trình duyệt: đúng thì thấy `"has_folder_id":true`.
 
-Khi sửa `Code.gs`, chọn **Deploy → Manage deployments → Edit → Version: New version** để giữ nguyên URL. Mở URL `/exec` để xem phiên bản đang chạy (`"version"`). Clip video cần `"version": 6` trở lên; với bản cũ hơn, Apps Script bỏ qua video (ảnh vẫn lưu) và web app báo "Máy chủ chưa lưu được video".
+Khi sửa `Code.gs`, chọn **Deploy → Manage deployments → Edit → Version: New version** để giữ nguyên URL. Mở URL `/exec` để xem phiên bản đang chạy (`"version"`). Clip video cần `"version": 6` trở lên; với bản cũ hơn, Apps Script bỏ qua video (ảnh vẫn lưu) và web app báo "Máy chủ chưa lưu được video". Từ `"version": 7`, Apps Script báo rõ lượt nào bị từ chối vì dữ liệu sai (web app để lượt đó ra riêng, không chặn các lượt sau), không đếm file đã vào thùng rác và không tạo hai zip trùng tên khi web app gửi lại.
 
 ### 2. Cấu hình và đưa web app lên Vercel
 
@@ -80,7 +80,7 @@ Lượt bị loại (không thấy tay, quá gần/quá xa, máy chụp chậm d
 
 ## Thử trên máy
 
-`?endpoint=` thay URL Apps Script, còn `?src=` thay webcam bằng một file video:
+`?endpoint=` thay URL Apps Script (chỉ có tác dụng khi mở trang trên `localhost`), còn `?src=` thay webcam bằng một file video:
 
 ```bash
 cp labels.json webapp/ && python -m http.server 8000 -d webapp

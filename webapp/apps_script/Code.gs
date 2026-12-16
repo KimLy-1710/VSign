@@ -20,12 +20,13 @@
  * API (POST, body là JSON dạng text/plain để trình duyệt không gửi preflight CORS):
  *   {action: "upload", name, meta, frames: [base64 JPEG × 30],
  *    video?: base64, video_type?: "video/webm" | "video/mp4"}  → {ok, name, video_saved}
+ *     Dữ liệu sai (tên, ảnh, video) → {ok: false, error, permanent: true}: web app không gửi lại lượt đó nữa (từ VERSION 7).
  *     Clip video gốc (từ VERSION 6) được lưu chung zip thành video.webm / video.mp4. Không có video vẫn nhận như cũ.
  *   {action: "list", signer, session}                           → {ok, names: [...]}
  *   {action: "delete", name}                                    → {ok}   (chỉ lượt tải lên chưa quá DELETE_WINDOW_MIN phút)
  */
 
-var VERSION = 6;   // 6: nhận clip video gốc kèm mỗi lượt
+var VERSION = 7;   // 6: nhận clip video gốc kèm mỗi lượt; 7: báo permanent khi dữ liệu sai, bỏ qua file trong thùng rác
 var NAME_RE = /^([a-z0-9]+)_s([12])_\d{2}_[a-z0-9_]+_\d{8}-\d{6}-\d{3}$/;   // nhóm 1: người quay, nhóm 2: buổi
 var FRAMES = 30;
 var MAX_FRAME_B64 = 400000;     // ~300 KB mỗi ảnh; ảnh 480×480 của web app thường 20–60 KB
@@ -57,34 +58,50 @@ function doGet() {
     other_properties: others});   // > 0: thuộc tính thừa (ví dụ TOKEN cũ), xóa được
 }
 
+// Dữ liệu của chính lượt này sai: gửi lại cũng vô ích, web app để lượt đó ra riêng thay vì thử lại mãi.
+function invalid(error) {
+  return {ok: false, error: error, permanent: true};
+}
+
 function upload(folder, req) {
-  if (!NAME_RE.test(req.name || "")) return {ok: false, error: "Tên file không hợp lệ"};
-  if (!req.frames || req.frames.length !== FRAMES) return {ok: false, error: "Cần đúng " + FRAMES + " khung"};
+  if (!NAME_RE.test(req.name || "")) return invalid("Tên file không hợp lệ");
+  if (!req.frames || req.frames.length !== FRAMES) return invalid("Cần đúng " + FRAMES + " khung");
   for (var i = 0; i < req.frames.length; i++) {
-    if (typeof req.frames[i] !== "string" || req.frames[i].length > MAX_FRAME_B64) return {ok: false, error: "Ảnh không hợp lệ"};
+    if (typeof req.frames[i] !== "string" || req.frames[i].length > MAX_FRAME_B64) return invalid("Ảnh không hợp lệ");
   }
   var video = null;
   if (req.video != null) {
     var ext = VIDEO_EXT[req.video_type];
-    if (!ext || typeof req.video !== "string" || req.video.length > MAX_VIDEO_B64) return {ok: false, error: "Video không hợp lệ"};
+    if (!ext || typeof req.video !== "string" || req.video.length > MAX_VIDEO_B64) return invalid("Video không hợp lệ");
     var vb = Utilities.base64Decode(req.video);
     // WebM bắt đầu bằng 1A 45 DF A3 (EBML); MP4 có "ftyp" ở byte 4–7. Bytes trong Apps Script là số có dấu.
     var isWebm = vb.length > 4 && vb[0] === 0x1A && vb[1] === 0x45 && vb[2] === -33 && vb[3] === -93;
     var isMp4 = vb.length > 8 && String.fromCharCode(vb[4], vb[5], vb[6], vb[7]) === "ftyp";
-    if (!(ext === "webm" ? isWebm : isMp4)) return {ok: false, error: "Video không hợp lệ"};
+    if (!(ext === "webm" ? isWebm : isMp4)) return invalid("Video không hợp lệ");
     video = Utilities.newBlob(vb, req.video_type, "video." + ext);
   }
   var zipName = req.name + ".zip";
-  if (findTake(folder, req.name)) return {ok: true, name: zipName, duplicate: true, video_saved: !!video};  // gửi lại sau lỗi mạng
-  var blobs = req.frames.map(function (b64, i) {
-    var bytes = Utilities.base64Decode(b64);
-    if (bytes.length < 3 || bytes[0] !== -1 || bytes[1] !== -40) throw new Error("Ảnh không phải JPEG");  // FF D8
-    return Utilities.newBlob(bytes, "image/jpeg", ("0" + i).slice(-2) + ".jpg");
-  });
+  var blobs = [];
+  for (var j = 0; j < req.frames.length; j++) {
+    var bytes = Utilities.base64Decode(req.frames[j]);
+    if (bytes.length < 3 || bytes[0] !== -1 || bytes[1] !== -40) return invalid("Ảnh không phải JPEG");  // FF D8
+    blobs.push(Utilities.newBlob(bytes, "image/jpeg", ("0" + j).slice(-2) + ".jpg"));
+  }
   blobs.push(Utilities.newBlob(JSON.stringify(req.meta || {}, null, 2), "application/json", "meta.json"));
   if (video) blobs.push(video);
+  var zip = Utilities.zip(blobs, zipName);
   var m = req.name.match(NAME_RE);
-  takeFolder(folder, m[1], m[2], true).createFile(Utilities.zip(blobs, zipName));
+  var dest = takeFolder(folder, m[1], m[2], true);   // tạo thư mục TRƯỚC khi lấy khóa: childFolder tự dùng khóa này
+  // Khóa quanh "kiểm tra trùng + tạo file": web app gửi lại khi lần gửi trước còn đang chạy (mạng chậm) thì
+  // không tạo ra hai zip cùng tên.
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    if (findTake(folder, req.name)) return {ok: true, name: zipName, duplicate: true, video_saved: !!video};  // gửi lại sau lỗi mạng
+    dest.createFile(zip);
+  } finally {
+    lock.releaseLock();
+  }
   return {ok: true, name: zipName, video_saved: !!video};
 }
 
@@ -97,8 +114,10 @@ function list(folder, req) {
     if (!f) return;
     var it = f.getFiles();
     while (it.hasNext()) {
-      var n = it.next().getName();
-      if (n.indexOf(prefix) === 0 && /\.zip$/.test(n) && names.indexOf(n) < 0) names.push(n);
+      var file = it.next();
+      var n = file.getName();
+      // file đã xóa (Xóa lượt cuối) vẫn nằm trong thư mục cho tới khi dọn thùng rác: không đếm
+      if (n.indexOf(prefix) === 0 && /\.zip$/.test(n) && names.indexOf(n) < 0 && !file.isTrashed()) names.push(n);
     }
   });
   return {ok: true, names: names};
@@ -141,10 +160,16 @@ function takeFolder(root, signer, session, create) {
 function findTake(root, base) {
   var m = base.match(NAME_RE);
   var sub = takeFolder(root, m[1], m[2], false);
-  var it = sub ? sub.getFilesByName(base + ".zip") : null;
-  if (it && it.hasNext()) return it.next();
-  it = root.getFilesByName(base + ".zip");
-  return it.hasNext() ? it.next() : null;
+  return firstLive(sub && sub.getFilesByName(base + ".zip")) || firstLive(root.getFilesByName(base + ".zip"));
+}
+
+// File đầu tiên chưa nằm trong thùng rác, hoặc null.
+function firstLive(it) {
+  while (it && it.hasNext()) {
+    var file = it.next();
+    if (!file.isTrashed()) return file;
+  }
+  return null;
 }
 
 function reply(obj) {

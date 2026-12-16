@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VSign — Demo nhận diện ngôn ngữ ký hiệu</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <strong>VSign</strong>
+      <span>Nhận diện ngôn ngữ ký hiệu tiếng Việt + IoT</span>
+    </div>
+    <ol class="flow" id="flow" aria-label="Luồng xử lý">
+      <li data-step="camera"><b>Camera</b><small>trình duyệt</small></li>
+      <li data-step="mediapipe"><b>MediaPipe</b><small>Holistic</small></li>
+      <li data-step="segment"><b>Cắt ký hiệu</b><small>cổ tay rời nghỉ</small></li>
+      <li data-step="model"><b>Mô hình</b><small>TFLite</small></li>
+      <li data-step="mqtt"><b>MQTT</b><small>Mosquitto</small></li>
+      <li data-step="esp32"><b>ESP32</b><small>OLED · LED · còi</small></li>
+    </ol>
+  </header>
+
+  <div id="alarm" class="alarm" hidden role="alert">
+    <div>
+      <b id="alarmTitle">BÁO ĐỘNG</b>
+      <span id="alarmDetail"></span>
+    </div>
+    <button id="ackBtn" class="btn ack">Xác nhận báo động</button>
+  </div>
+
+  <main>
+    <section class="stage">
+      <div class="view" id="view">
+        <canvas id="canvas" width="720" height="720"></canvas>
+        <div class="placeholder" id="placeholder">
+          <p>Bấm <b>Bắt đầu</b> để mở camera.</p>
+          <p class="muted">Đứng hoặc ngồi sao cho thấy rõ hai vai, hai tay buông thấp. Khi khung báo
+            <b>Sẵn sàng</b> thì làm ký hiệu, xong hạ tay về khoảng 1 giây.</p>
+        </div>
+        <div class="hud" id="hud" hidden>
+          <span class="pill" id="statePill">…</span>
+          <span class="fps" id="fps"></span>
+        </div>
+        <div class="meter" id="meter" hidden title="Mức cổ tay rời tư thế nghỉ; vạch trắng là ngưỡng bắt đầu ký hiệu">
+          <div class="fill" id="meterFill"></div>
+          <div class="thr" id="meterThr"></div>
+        </div>
+      </div>
+      <div class="controls">
+        <button id="startBtn" class="btn primary">Bắt đầu</button>
+        <select id="cameraSel" aria-label="Chọn camera"></select>
+        <label class="check"><input type="checkbox" id="soundChk" checked> Còi báo động trên web</label>
+        <label class="check"><input type="checkbox" id="skelChk" checked> Khung xương</label>
+      </div>
+      <p class="error" id="error" hidden></p>
+    </section>
+
+    <aside>
+      <section class="card oled">
+        <h2>Kết quả</h2>
+        <p>Kết quả hiện trên <b>màn hình OLED của ESP32</b>.</p>
+        <p class="muted" id="sentCount">Chưa gửi ký hiệu nào.</p>
+        <p class="skip" id="skipInfo"></p>
+      </section>
+
+      <section class="card iot">
+        <h2>Thiết bị IoT</h2>
+        <dl>
+          <dt>MQTT broker</dt><dd id="brokerStatus">…</dd>
+          <dt>ESP32</dt><dd id="deviceStatus">…</dd>
+          <dt>Báo động</dt><dd id="alertStatus">…</dd>
+        </dl>
+        <ol class="events" id="events"></ol>
+      </section>
+
+      <details class="card about">
+        <summary>Mô hình và cách hoạt động</summary>
+        <p id="modelInfo" class="muted"></p>
+        <p class="muted">Trình duyệt chỉ lấy hình: mỗi khung được cắt vuông ở giữa (chưa lật gương) và gửi về
+          server Python. Server chạy MediaPipe Holistic, cắt ký hiệu theo chuyển động cổ tay, lấy 30 khung rồi
+          đưa vào mô hình, giống hệt lúc tạo dữ liệu huấn luyện. Kết quả chỉ được publish lên topic
+          <code id="topicName">sign/prediction</code>, không gửi về trang này; ESP32 hiện chữ lên OLED, và nếu là <b>Cứu</b> /
+          <b>Giúp</b> thì bật báo động (LED nháy, còi, gửi mail).</p>
+        <p class="muted">Ký hiệu nhận được: <span id="labelList"></span></p>
+      </details>
+    </aside>
+  </main>
+
+  <video id="video" playsinline muted hidden></video>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

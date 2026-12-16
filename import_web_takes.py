@@ -36,12 +36,12 @@ os.environ.setdefault("GLOG_minloglevel", "2")
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import argparse
-import csv
 import json
 import re
 import sys
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -50,7 +50,12 @@ import mediapipe as mp
 import numpy as np
 
 import collect_data as cd
+import dataio
 import keypoints as kp
+from layout import L_SHOULDER, R_SHOULDER
+# hằng số và hàm cắt ký hiệu dùng chung với infer_live.py (import lại ở đây để code cũ vẫn gọi iw.activity, iw.ACTIVE_SW...)
+from segment import (ACTIVE_SW, EDGE_S, LEAD_FRAMES, MIN_ACTIVE_S, MIN_SIGN_S, REST_DEPTH,  # noqa: F401
+                     TAIL_FRAMES, active_frames, activity, pick_indices, sign_window)
 
 ROOT = Path(__file__).resolve().parent
 NAME_RE = re.compile(r"^([a-z0-9]+)_s([12])_(\d{2})_([a-z0-9_]+)_(\d{8}-\d{6}-\d{3})$")
@@ -59,39 +64,12 @@ LOG_FIELDS = ["zip", "status", "reason", "file", "hand_ratio", "pose_ratio", "sh
 REJECTED_DIR = "_rejected"
 FRAME_MS = round(1000 / kp.CAPTURE_FPS)   # timestamp cho chế độ VIDEO, giống nhịp chụp của web app
 
-# Cắt từ video. Đo trên 931 mẫu ViSL của 30 ký hiệu (cùng cách đo hoạt động, theo vai): ký hiệu chiếm trung vị
-# 22/30 khung, trước đó ~3 khung nghỉ, sau đó ~4 khung nghỉ.
-REST_DEPTH = 0.8          # cổ tay thấp hơn đường vai ≥ 0,8 độ rộng vai = tư thế nghỉ (như webapp/config.js)
-ACTIVE_SW = 0.3           # cổ tay rời vị trí nghỉ hơn 0,3 độ rộng vai = đang làm ký hiệu
-LEAD_FRAMES, TAIL_FRAMES = 3, 4
-EDGE_S = 0.15             # ký hiệu còn diễn ra trong 0,15 s đầu/cuối clip = bị cắt
-MIN_SIGN_S = 0.3          # ngắn hơn: nhiễu, không phải ký hiệu
-MIN_ACTIVE_S = 0.1        # đợt "rời nghỉ" ngắn hơn (một hai khung nhiễu) không tính là ký hiệu
-
-
-def read_log(path: Path) -> set[str]:
-    if not path.exists():
-        return set()
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        return {r["zip"] for r in csv.DictReader(f)}
-
 
 def append_log(path: Path, row: dict) -> None:
-    if path.exists():   # log cũ thiếu cột mới → viết lại với header đầy đủ, giữ nguyên các dòng cũ
-        with path.open(newline="", encoding="utf-8-sig") as f:
-            r = csv.DictReader(f)
-            if r.fieldnames != LOG_FIELDS:
-                old = list(r)
-                with path.open("w", newline="", encoding="utf-8-sig") as g:
-                    w = csv.DictWriter(g, fieldnames=LOG_FIELDS, extrasaction="ignore")
-                    w.writeheader()
-                    w.writerows(old)
-    new = not path.exists()
-    with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=LOG_FIELDS)
-        if new:
-            w.writeheader()
-        w.writerow(row)
+    old = dataio.read_csv(path)
+    if old and list(old[0]) != LOG_FIELDS:   # log cũ thiếu cột mới → viết lại với header đầy đủ, giữ nguyên các dòng cũ
+        dataio.write_csv(path, LOG_FIELDS, old)
+    dataio.append_csv(path, LOG_FIELDS, row)
 
 
 def load_take(zip_path: Path) -> tuple[dict, list[np.ndarray], tuple[str, bytes] | None]:
@@ -128,45 +106,6 @@ def read_video(name: str, data: bytes) -> tuple[list[np.ndarray], np.ndarray]:
     return frames, ts
 
 
-def activity(seq: np.ndarray) -> np.ndarray | None:
-    """Mức rời tư thế nghỉ của mỗi khung: khoảng cách lớn nhất của hai cổ tay so với vị trí nghỉ, theo độ rộng vai.
-    Vị trí cổ tay tính so với giữa hai vai trong CÙNG khung (chia cho độ rộng vai của khung đó), nên camera tự zoom/lia
-    (ví dụ tự động căn khung của Windows) hay người hơi lắc không bị tính là làm ký hiệu. Vị trí nghỉ = trung vị các
-    khung có cả hai cổ tay thấp hơn vai ≥ REST_DEPTH. None nếu không thấy khung nghỉ nào."""
-    P = seq[:, :kp.N_POSE * 4].reshape(len(seq), kp.N_POSE, 4)
-    seen = P[:, 11, 3] > 0
-    if seen.sum() < 2:
-        return None
-    sw = np.linalg.norm(P[:, 11, :2] - P[:, 12, :2], axis=1)
-    sw[~seen | (sw <= 0)] = np.nan
-    rel = (P[:, [15, 16], :2] - ((P[:, 11, :2] + P[:, 12, :2]) / 2)[:, None, :]) / sw[:, None, None]
-    rest = seen & (np.nan_to_num(rel[:, :, 1], nan=-1).min(1) >= REST_DEPTH)
-    if rest.sum() < 2:
-        return None
-    base = np.nanmedian(rel[rest], axis=0)
-    a = np.linalg.norm(rel - base, axis=2).max(1)
-    a[~seen] = np.nan
-    return a
-
-
-def active_frames(a: np.ndarray, ts: np.ndarray) -> np.ndarray:
-    """Chỉ số các khung đang làm ký hiệu, bỏ các đợt ngắn hơn MIN_ACTIVE_S (nhiễu nhận diện một hai khung)."""
-    on = np.nan_to_num(a) > ACTIVE_SW
-    keep = np.zeros_like(on)
-    i = 0
-    while i < len(on):
-        if on[i]:
-            j = i
-            while j + 1 < len(on) and on[j + 1]:
-                j += 1
-            if ts[j] - ts[i] >= MIN_ACTIVE_S:
-                keep[i:j + 1] = True
-            i = j + 1
-        else:
-            i += 1
-    return np.flatnonzero(keep)
-
-
 def drop_before_red(on: np.ndarray, ts: np.ndarray, t_red: float | None) -> np.ndarray:
     """Bỏ các đợt rời nghỉ đã kết thúc trước lúc khung chuyển đỏ (t_red, giây từ đầu clip): đó là người quay nhích
     hay chỉnh tay trong lúc đếm ngược, không phải ký hiệu. Đợt bắt đầu sớm nhưng kéo dài qua khung đỏ vẫn giữ."""
@@ -177,8 +116,18 @@ def drop_before_red(on: np.ndarray, ts: np.ndarray, t_red: float | None) -> np.n
     return np.concatenate(kept) if kept else on[:0]
 
 
-def extract_from_video(video: tuple[str, bytes], model: Path, t_red: float | None = None):
-    """Clip → (keypoints (30, 1662), tỉ lệ tay, người, mặt, thông tin đoạn cắt, ảnh 30 khung đã chọn) hoặc (lý do loại, info).
+@dataclass
+class Take:
+    """Một lượt đã trích keypoints: chuỗi (30, 1662), tỉ lệ khung thấy tay/người/mặt, và 30 ảnh đã chọn (để duyệt)."""
+    seq: np.ndarray
+    hand: float
+    pose: float
+    face: float
+    images: list[np.ndarray]
+
+
+def extract_from_video(video: tuple[str, bytes], model: Path, t_red: float | None = None) -> tuple[Take | str, dict]:
+    """Clip → (Take hoặc lý do loại, thông tin đoạn cắt để ghi log).
     t_red: lúc khung chuyển đỏ (giây từ đầu clip), để bỏ cử động trong lúc đếm ngược; None nếu không biết."""
     frames, ts = read_video(*video)
     info = {"method": "video", "clip_s": f"{ts[-1]:.2f}" if len(ts) else "0"}
@@ -192,7 +141,7 @@ def extract_from_video(video: tuple[str, bytes], model: Path, t_red: float | Non
             last = stamp
             r = kp.detect(holistic, kp.center_square(im), stamp)
             feats.append(kp.extract_keypoints(r))
-            flags.append((kp.has_hand(r), kp.has_pose(r), kp.has_face(r)))
+            flags.append(kp.presence(r))
     feats = np.stack(feats).astype(np.float32)
     a = activity(feats)
     if a is None:
@@ -208,15 +157,10 @@ def extract_from_video(video: tuple[str, bytes], model: Path, t_red: float | Non
         return "sign_cut_start", info
     if ts[-1] - t_off < EDGE_S:
         return "sign_cut_end", info
-    # cửa sổ quanh ký hiệu: ký hiệu chiếm (30 - LEAD - TAIL)/30 như ViSL; thiếu khung nghỉ ở mép clip thì lấy tới mép
-    core = kp.SEQUENCE_LENGTH - LEAD_FRAMES - TAIL_FRAMES
-    span = t_off - t_on
-    w0 = max(ts[0], t_on - span * LEAD_FRAMES / core)
-    w1 = min(ts[-1], t_off + span * TAIL_FRAMES / core)
+    w0, w1 = sign_window(t_on, t_off, ts[0], ts[-1])   # ký hiệu chiếm ~22–23/30 khung như ViSL
     info.update(window_start_s=f"{w0:.2f}", window_end_s=f"{w1:.2f}")
-    pick = [int(np.abs(ts - t).argmin()) for t in np.linspace(w0, w1, kp.SEQUENCE_LENGTH)]
-    ratios = [float(np.mean([flags[p][i] for p in pick])) for i in range(3)]
-    return (feats[pick], *ratios, info, [frames[p] for p in pick]), info
+    pick = pick_indices(ts, w0, w1)
+    return Take(feats[pick], *kp.presence_ratios([flags[p] for p in pick]), [frames[p] for p in pick]), info
 
 
 def review_sheet(images: list[np.ndarray], title: str, path: Path) -> None:
@@ -231,22 +175,21 @@ def review_sheet(images: list[np.ndarray], title: str, path: Path) -> None:
     cv2.imwrite(str(path), np.vstack([head, grid]))
 
 
-def extract(frames: list[np.ndarray], model: Path):
-    """30 ảnh BGR → (keypoints (30, 1662), tỉ lệ thấy tay, người, mặt)."""
+def extract(frames: list[np.ndarray], model: Path) -> Take:
+    """30 ảnh BGR (chụp ở CAPTURE_FPS) → Take."""
     seq, flags = [], []
     with kp.create_holistic(model) as holistic:
         for i, frame in enumerate(frames):
             result = kp.detect(holistic, kp.center_square(frame), i * FRAME_MS)
             seq.append(kp.extract_keypoints(result))
-            flags.append((kp.has_hand(result), kp.has_pose(result), kp.has_face(result)))
-    ratios = [float(np.mean([f[i] for f in flags])) for i in range(3)]
-    return np.stack(seq).astype(np.float32), *ratios
+            flags.append(kp.presence(result))
+    return Take(np.stack(seq).astype(np.float32), *kp.presence_ratios(flags), frames)
 
 
 def shoulder_width(seq: np.ndarray) -> float | None:
     """Trung vị độ rộng vai (theo cạnh khung vuông) trên các khung thấy rõ hai vai. ViSL: trung vị 0,33, 5–95% là 0,29–0,42."""
     pose = seq[:, :kp.N_POSE * 4].reshape(len(seq), kp.N_POSE, 4)
-    l, r = pose[:, 11], pose[:, 12]
+    l, r = pose[:, L_SHOULDER], pose[:, R_SHOULDER]
     ok = (l[:, 3] > 0.5) & (r[:, 3] > 0.5)
     if not ok.any():
         return None
@@ -268,7 +211,6 @@ def process(zip_path: Path, labels: dict[int, dict], data_dir: Path, args) -> di
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
         return {**row, "status": "rejected", "reason": f"bad_zip:{type(e).__name__}"}
 
-    picked = None
     if video and not args.frames_only:
         times = (meta.get("video") or {}).get("frame_times_ms") or []
         t_red = times[0] / 1000 if times else None   # ảnh đầu tiên được chụp đúng lúc khung chuyển đỏ
@@ -276,18 +218,19 @@ def process(zip_path: Path, labels: dict[int, dict], data_dir: Path, args) -> di
         row.update(info)
         if isinstance(out, str):
             return {**row, "status": "rejected", "reason": out}
-        seq, hand, pose, face, _, picked = out
+        take = out
         fps = (kp.SEQUENCE_LENGTH - 1) / max(float(info["window_end_s"]) - float(info["window_start_s"]), 1e-6)
     else:
         if len(frames) != kp.SEQUENCE_LENGTH or any(f is None for f in frames):
             return {**row, "status": "rejected", "reason": f"frames:{len(frames)}"}
-        seq, hand, pose, face = extract(frames, Path(args.model))
+        take = extract(frames, Path(args.model))
         row["method"] = "frames"
-        picked, fps = frames, meta.get("fps", "")
+        fps = meta.get("fps", "")
+    seq, hand, pose, face = take.seq, take.hand, take.pose, take.face
     if args.review:
         ws = f"{row['window_start_s']}–{row['window_end_s']}s, ky hieu {row['sign_start_s']}–{row['sign_end_s']}s" \
             if row.get("method") == "video" else "30 anh goc"
-        review_sheet(picked, f"{stem}  [{ws}]", data_dir / "web_review" / f"{stem}.jpg")
+        review_sheet(take.images, f"{stem}  [{ws}]", data_dir / "web_review" / f"{stem}.jpg")
     row.update(hand_ratio=f"{hand:.2f}", pose_ratio=f"{pose:.2f}")
     if hand < args.min_hand_ratio:
         return {**row, "status": "rejected", "reason": "hands_missing"}
@@ -322,8 +265,8 @@ def main(argv=None) -> int:
     p.add_argument("--data-dir", default=str(ROOT / "data"))
     p.add_argument("--labels", default=str(ROOT / "labels.json"))
     p.add_argument("--model", default=str(kp.DEFAULT_MODEL_PATH))
-    p.add_argument("--min-hand-ratio", type=float, default=0.5, help="cùng ngưỡng với collect_data.py")
-    p.add_argument("--min-pose-ratio", type=float, default=0.8)
+    p.add_argument("--min-hand-ratio", type=float, default=dataio.MIN_HAND_RATIO, help="cùng ngưỡng với collect_data.py")
+    p.add_argument("--min-pose-ratio", type=float, default=dataio.MIN_POSE_RATIO)
     p.add_argument("--min-shoulder", type=float, default=0.22, help="độ rộng vai / cạnh khung tối thiểu (quá xa), như webapp/config.js")
     p.add_argument("--max-shoulder", type=float, default=0.48, help="độ rộng vai / cạnh khung tối đa (quá gần), như webapp/config.js")
     p.add_argument("--retry-rejected", action="store_true", help="xử lý lại cả các lượt đã bị loại trước đó")
@@ -338,11 +281,9 @@ def main(argv=None) -> int:
         sys.exit(f"Không thấy thư mục {src}")
     labels = {l["id"]: l for l in cd.load_labels(Path(args.labels))}
     log_path = data_dir / "web_import_log.csv"
-    done = read_log(log_path)
-    if args.retry_rejected and log_path.exists():
-        with log_path.open(newline="", encoding="utf-8-sig") as f:
-            done = {r["zip"] for r in csv.DictReader(f) if r["status"] == "ok"}
-    existing = {Path(r).stem for r in _manifest_files(data_dir)}
+    # đã xử lý: mọi lượt trong log; với --retry-rejected chỉ tính lượt đã đạt, lượt bị loại được xử lý lại
+    done = {r["zip"] for r in dataio.read_csv(log_path) if not args.retry_rejected or r["status"] == "ok"}
+    existing = {Path(r["file"]).stem for r in dataio.read_csv(data_dir / "manifest.csv")}
 
     zips = [z for z in find_zips(src, include_rejected=args.retry_rejected) if z.name not in done and z.stem not in existing]
     print(f"{len(zips)} lượt mới trong {src} (bỏ qua {len(done)} lượt đã xử lý).")
@@ -383,14 +324,6 @@ def find_zips(src: Path, include_rejected: bool = False) -> list[Path]:
         seen.add(z.name)
         out.append(z)
     return out
-
-
-def _manifest_files(data_dir: Path) -> list[str]:
-    path = data_dir / "manifest.csv"
-    if not path.exists():
-        return []
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        return [r["file"] for r in csv.DictReader(f)]
 
 
 if __name__ == "__main__":

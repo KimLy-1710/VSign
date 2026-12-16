@@ -34,6 +34,9 @@ from pathlib import Path
 
 import numpy as np
 
+import dataio
+from layout import CAPTURE_FPS, SEQUENCE_LENGTH
+
 ROOT = Path(__file__).resolve().parent
 DEFAULT_ZIP = ROOT / "data" / "external" / "visl_download" / "dataset.zip"
 DEFAULT_OUT = ROOT / "data" / "external" / "visl_keypoints"
@@ -41,9 +44,7 @@ DEFAULT_OUT = ROOT / "data" / "external" / "visl_keypoints"
 SOLID_STD = 10.0        # khung có độ lệch chuẩn điểm ảnh dưới mức này là khung một màu (hỏng)
 SAME_PIXEL_DIFF = 3.0   # sai khác trung bình dưới mức này thì coi hai video là bản sao
 MIN_CLEAN = 15          # cần ít nhất 15/30 khung sạch
-MIN_HAND = 0.5          # giống collect_data.py
-MIN_POSE = 0.8
-FRAME_MS = 83           # timestamp giả định ~12 khung/giây cho chế độ VIDEO của MediaPipe
+FRAME_MS = round(1000 / CAPTURE_FPS)   # timestamp giả định ~12 khung/giây cho chế độ VIDEO của MediaPipe
 
 FIELDS = ["file", "label", "slug", "group_id", "source_videos", "n_frames", "n_clean", "n_recovered",
           "variants_identical", "hand_ratio", "pose_ratio", "face_ratio", "accepted", "reason"]
@@ -150,8 +151,7 @@ def _merge_variants(videos: list[list[np.ndarray]]) -> tuple[list[np.ndarray | N
 
 def process_group(task: tuple[str, str, list[str], str, str]) -> dict:
     label, gid, names, slug, out_dir = task
-    sys.path.insert(0, str(ROOT))
-    import keypoints as kp
+    import keypoints as kp      # import trong tiến trình con: tiến trình chính không cần nạp MediaPipe
 
     row = {"label": label, "slug": slug, "group_id": gid, "source_videos": ";".join(n.rsplit("/", 1)[1] for n in names)}
     try:
@@ -167,28 +167,26 @@ def process_group(task: tuple[str, str, list[str], str, str]) -> dict:
     if len(idx) < 2:
         return {**row, "file": "", "accepted": 0, "reason": "no_clean_frames"}
 
-    feats, hand, pose, face = [], [], [], []
+    feats, flags = [], []
     with kp.create_holistic() as holistic:
         for j in idx:
             r = kp.detect(holistic, frames[j], j * FRAME_MS)
             feats.append(kp.extract_keypoints(r))
-            hand.append(kp.has_hand(r)); pose.append(kp.has_pose(r)); face.append(kp.has_face(r))
+            flags.append(kp.presence(r))
 
     # đưa về 30 khung: mỗi mốc thời gian lấy khung sạch gần nhất (không nội suy để khỏi trộn tọa độ với số 0)
-    targets = np.linspace(idx[0], idx[-1], kp.SEQUENCE_LENGTH)
+    targets = np.linspace(idx[0], idx[-1], SEQUENCE_LENGTH)
     src = np.array(idx)
     pick = [int(np.abs(src - t).argmin()) for t in targets]
     seq = np.stack([feats[p] for p in pick]).astype(np.float32)
-    hand_r = float(np.mean([hand[p] for p in pick]))
-    pose_r = float(np.mean([pose[p] for p in pick]))
-    face_r = float(np.mean([face[p] for p in pick]))
+    hand_r, pose_r, face_r = kp.presence_ratios([flags[p] for p in pick])
 
     reasons = []
     if len(idx) < MIN_CLEAN:
         reasons.append("few_clean_frames")
-    if hand_r < MIN_HAND:
+    if hand_r < dataio.MIN_HAND_RATIO:
         reasons.append("hands_missing")
-    if pose_r < MIN_POSE:
+    if pose_r < dataio.MIN_POSE_RATIO:
         reasons.append("pose_missing")
 
     rel = f"{slug}/{gid}.npy"
@@ -204,10 +202,7 @@ def process_group(task: tuple[str, str, list[str], str, str]) -> dict:
 def run(zip_path: Path, out_dir: Path, workers: int, tmp_dir: str | None, limit: int | None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = out_dir / "manifest.csv"
-    done = set()
-    if manifest.exists():
-        with manifest.open(newline="", encoding="utf-8-sig") as f:
-            done = {(r["label"], r["group_id"]) for r in csv.DictReader(f)}
+    done = {(r["label"], r["group_id"]) for r in dataio.read_csv(manifest)}
     all_groups = list_groups(zip_path)
     slugs = build_slugs(g[0] for g in all_groups)
     groups = [g for g in all_groups if (g[0], g[1]) not in done]
@@ -233,8 +228,9 @@ def run(zip_path: Path, out_dir: Path, workers: int, tmp_dir: str | None, limit:
 
 
 def report(out_dir: Path, top: int) -> None:
-    with (out_dir / "manifest.csv").open(newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
+    rows = dataio.read_csv(out_dir / "manifest.csv")
+    if not rows:
+        sys.exit(f"Chưa có dữ liệu trong {out_dir / 'manifest.csv'} — chạy prepare_visl.py (không --report) trước.")
     by: dict[str, dict] = {}
     reasons: dict[str, int] = defaultdict(int)
     for r in rows:

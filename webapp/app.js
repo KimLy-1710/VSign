@@ -14,7 +14,10 @@ const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
 const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
 const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task";
 const params = new URLSearchParams(location.search);
-const ENDPOINT = params.get("endpoint") || CONFIG.endpoint;   // ?endpoint= để thử với server khác
+// ?endpoint= để thử với server khác — chỉ nhận khi chạy trên máy mình: trên trang thật, một link giả có thể
+// gửi ảnh và video của người quay sang server lạ.
+const IS_LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const ENDPOINT = (IS_LOCAL && params.get("endpoint")) || CONFIG.endpoint;
 const DEMO_SRC = params.get("src");                             // ?src=video.mp4 thay camera bằng video (để thử)
 const DETECT_INTERVAL_MS = 66;                                  // ~15 lần nhận diện/giây khi không chụp
 const IS_TOUCH = matchMedia("(hover: none) and (pointer: coarse)").matches;
@@ -60,7 +63,13 @@ async function api(body) {
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const data = await r.json();
   // Apps Script thiếu cấu hình: thử lại cũng vô ích → dừng hẳn (khác với lỗi mạng tạm thời).
-  if (!data.ok) throw Object.assign(new Error(data.error || "Lỗi máy chủ"), { fatal: /chưa có thuộc tính/.test(data.error || "") });
+  // rejected: máy chủ từ chối chính dữ liệu này (sai tên, ảnh/video hỏng, quá lớn) → gửi lại bao nhiêu lần cũng vậy.
+  // Code.gs từ VERSION 7 trả permanent: true; bản cũ thì nhận theo nội dung lỗi.
+  if (!data.ok) {
+    const msg = data.error || "Lỗi máy chủ";
+    throw Object.assign(new Error(msg), { fatal: /chưa có thuộc tính/.test(msg),
+      rejected: !!data.permanent || /không hợp lệ|Cần đúng|không phải JPEG/.test(msg) });
+  }
   return data;
 }
 
@@ -123,6 +132,9 @@ async function getStream(deviceId) {
 
 const Queue = {
   db: null, busy: false, error: "", backoff: 0,
+  failed: new Map(),     // tên lượt → lý do máy chủ từ chối; vẫn nằm trong IndexedDB nhưng không gửi lại trong lần mở trang này
+  uploading: null,       // tên lượt đang gửi
+  flight: null,          // Promise của lần gửi đó → true nếu máy chủ đã lưu
   open() {
     return new Promise((res, rej) => {
       const req = indexedDB.open("vsign-collect", 1);
@@ -137,22 +149,30 @@ const Queue = {
       const out = fn(t.objectStore("takes"));
       t.oncomplete = () => res(out && "result" in out ? out.result : undefined);
       t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error || new Error("không ghi được vào bộ nhớ trình duyệt"));   // ví dụ hết dung lượng
     });
   },
   add(take) { return this.tx("readwrite", (s) => s.put(take)); },
   del(name) { return this.tx("readwrite", (s) => s.delete(name)); },
-  all() { return this.tx("readonly", (s) => s.getAll()); },
+  get(name) { return this.tx("readonly", (s) => s.get(name)); },
+  // Chỉ lấy tên: mỗi lượt nặng vài MB (ảnh + video base64), nạp hết cả hàng đợi dễ làm sập tab trên điện thoại.
+  async names() { return (await this.tx("readonly", (s) => s.getAllKeys())).filter((n) => !this.failed.has(n)); },
   async has(name) { return (await this.tx("readonly", (s) => s.getKey(name))) !== undefined; },
   async pump() {
     if (this.busy) return;
     this.busy = true;
     try {
       for (;;) {
-        const items = await this.all();
-        renderUpload(items.length);
-        if (!items.length) break;
+        const names = await this.names();
+        renderUpload(names.length);
+        if (!names.length) break;
+        const name = names[0];
+        let landed;
+        this.uploading = name;
+        this.flight = new Promise((r) => { landed = r; });
         try {
-          const it = items[0];
+          const it = await this.get(name);
+          if (!it) { landed(false); continue; }     // vừa bị xóa (Xóa lượt cuối)
           const res = await api({ action: "upload", name: it.name, meta: it.meta, frames: it.frames,
             ...(it.video ? { video: it.video, video_type: it.videoType } : {}) });
           // Apps Script bản cũ (trước VERSION 6) bỏ qua video mà vẫn báo ok → nhắc một lần để nhóm trưởng deploy lại.
@@ -160,15 +180,22 @@ const Queue = {
             this.videoWarned = true;
             say("Máy chủ chưa lưu được video (Apps Script bản cũ). Ảnh vẫn lưu bình thường; báo nhóm trưởng deploy lại Code.gs.", "bad");
           }
-          await this.del(it.name);
+          await this.del(name);
+          landed(true);
           this.error = ""; this.backoff = 0;
         } catch (e) {
+          landed(false);
+          if (e.rejected) {      // lượt hỏng: để riêng ra, không chặn các lượt sau
+            this.failed.set(name, e.message);
+            onTakeRejected(name, e.message);
+            continue;
+          }
           this.error = e.message;
-          renderUpload(items.length);
+          renderUpload(names.length);
           if (e.fatal) break;
           this.backoff = Math.min(60, (this.backoff || 2.5) * 2);
           await new Promise((r) => setTimeout(r, this.backoff * 1000));
-        }
+        } finally { this.uploading = null; }
       }
     } finally { this.busy = false; }
   },
@@ -176,9 +203,30 @@ const Queue = {
 
 function renderUpload(pending) {
   const el = $("upload");
-  el.classList.toggle("bad", !!Queue.error);
-  if (Queue.error) el.textContent = `Chưa tải lên được (${Queue.error}). Còn ${pending} lượt chờ, sẽ tự thử lại. Đừng xóa dữ liệu trình duyệt.`;
-  else el.textContent = pending ? `Đang tải lên Drive… còn ${pending} lượt` : "Mọi lượt đã lưu lên Drive ✓";
+  const failed = Queue.failed.size ? ` ${Queue.failed.size} lượt bị máy chủ từ chối (${[...Queue.failed.values()].pop()}), cần quay lại.` : "";
+  el.classList.toggle("bad", !!Queue.error || !!failed);
+  if (Queue.error) el.textContent = `Chưa tải lên được (${Queue.error}). Còn ${pending} lượt chờ, sẽ tự thử lại. Đừng xóa dữ liệu trình duyệt.` + failed;
+  else el.textContent = (pending ? `Đang tải lên Drive… còn ${pending} lượt.` : failed ? "" : "Mọi lượt đã lưu lên Drive ✓") + failed;
+}
+
+// "<người>_s<buổi>_<id>_..." → id ký hiệu nếu lượt thuộc người và buổi đang quay, ngược lại null.
+function ownLabelId(name) {
+  const m = name.match(/^([a-z0-9]+)_s([12])_(\d{2})_/);
+  return m && m[1] === S.signer && +m[2] === S.session ? +m[3] : null;
+}
+
+// Một lượt đã báo "Đã lưu" nhưng rồi không lưu được (máy chủ từ chối, hoặc không ghi được vào hàng đợi):
+// trừ lại số đếm để người quay thấy còn thiếu và quay lại.
+function uncountTake(name) {
+  const id = ownLabelId(name);
+  if (id != null && S.counts[id]) S.counts[id]--;
+  S.saved = S.saved.filter((n) => n !== name);
+  if (S.labels.length && !$("studio").hidden) renderList();
+}
+
+function onTakeRejected(name, reason) {
+  uncountTake(name);
+  say(`Một lượt bị máy chủ từ chối (${reason}). Hãy quay lại lượt đó.`, "bad");
 }
 
 // ---------------------------------------------------------------- tiến độ
@@ -192,7 +240,7 @@ async function loadCounts() {
     if (e.fatal) throw e;
     say(`Không lấy được tiến độ từ Drive (${e.message}); chỉ đếm các lượt trên máy này.`, "bad");
   }
-  for (const t of await Queue.all()) if (t.meta.signer === S.signer && t.meta.session === S.session) names.push(t.name);
+  names.push(...(await Queue.names()).filter((n) => ownLabelId(n) != null));   // lượt còn chờ tải lên trên máy này
   for (const n of new Set(names.map((n) => n.replace(/\.zip$/, "")))) {
     const m = n.match(/^[a-z0-9]+_s[12]_(\d{2})_/);
     if (m) S.counts[+m[1]] = (S.counts[+m[1]] || 0) + 1;
@@ -252,6 +300,7 @@ async function openCamera(deviceId) {
     const sel = $("camera");
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
     const current = S.stream.getVideoTracks()[0].getSettings().deviceId;
+    S.deviceId = current;
     sel.replaceChildren(...cams.map((c, i) => new Option(c.label || `Camera ${i + 1}`, c.deviceId, false, c.deviceId === current)));
     sel.hidden = cams.length < 2;
   } else $("camera").hidden = true;
@@ -314,6 +363,15 @@ async function saveTake(name, meta, frames, clip, frameTimes) {
   if (clip) { try { video = await finishClip(clip, CONFIG.video.postMs); } catch { video = null; } }
   S.pending.delete(name);
   if (S.cancelled.delete(name)) return;   // đã bấm Xóa lượt cuối trong lúc clip còn ghi
+  try {
+    await enqueueTake(name, meta, frames, video, frameTimes);
+  } catch (e) {     // thường là hết dung lượng lưu trữ của trình duyệt khi còn nhiều lượt chưa tải lên
+    uncountTake(name);
+    say(`Không lưu được lượt vừa quay (${e?.message || e}). Chờ các lượt cũ tải lên xong rồi quay lại lượt này.`, "bad");
+  }
+}
+
+async function enqueueTake(name, meta, frames, video, frameTimes) {
   meta.video = video && {
     type: video.type, bytes: video.bytes, bitrate: CONFIG.video.bitrate,
     // thời điểm chụp 30 khung tính từ đầu clip (ms, gần đúng ±1 khung) để cắt lại cửa sổ từ video sau này
@@ -326,6 +384,18 @@ async function saveTake(name, meta, frames, clip, frameTimes) {
 // ---------------------------------------------------------------- vòng lặp: cắt vuông → nhận diện → vẽ → quay
 
 function loop() {
+  // Lỗi trong một khung (MediaPipe mất ngữ cảnh WebGL, đang đổi camera…) không được làm dừng hẳn vòng lặp.
+  try { frame(); }
+  catch (e) {
+    console.error(e);
+    if (S.state !== "idle") { discardClip(); Object.assign(S, { running: false, state: "idle", frames: [] }); }
+    say(`Lỗi xử lý hình (${e?.message || e}). Nếu lặp lại, hãy tải lại trang.`, "bad");
+    try { render(performance.now()); } catch { /* giao diện chưa sẵn sàng */ }
+  }
+  requestAnimationFrame(loop);
+}
+
+function frame() {
   const video = $("video"), work = $("work"), view = $("view");
   if (video.readyState >= 2 && video.videoWidth) {
     const s = Math.min(video.videoWidth, video.videoHeight);
@@ -361,7 +431,6 @@ function loop() {
     }
     render(now);
   }
-  requestAnimationFrame(loop);
 }
 
 function tick(now, work) {
@@ -595,14 +664,18 @@ async function undo() {
   if (!name) return say("Phiên này chưa lưu lượt nào.");
   try {
     if (S.pending.has(name)) S.cancelled.add(name);   // clip còn đang ghi: huỷ trước khi vào hàng đợi
-    else if (await Queue.has(name)) await Queue.del(name);
-    else await api({ action: "delete", name: name + ".zip" });
+    else {
+      // Đang gửi dở đúng lượt này: chờ gửi xong đã, nếu máy chủ đã lưu thì phải xóa trên Drive chứ không chỉ trên máy.
+      const landed = Queue.uploading === name ? await Queue.flight : false;
+      if (!landed && await Queue.has(name)) await Queue.del(name);
+      else await api({ action: "delete", name: name + ".zip" });
+    }
     const id = +name.match(/_s[12]_(\d{2})_/)[1];
     S.counts[id] = Math.max(0, (S.counts[id] || 1) - 1);
     S.idx = S.labels.findIndex((l) => l.id === id);
     say("Đã xóa lượt vừa lưu.", "ok");
     renderList();
-    renderUpload((await Queue.all()).length);
+    renderUpload((await Queue.names()).length);
   } catch (e) {
     S.saved.push(name);
     say(`Không xóa được: ${e.message}`, "bad");
@@ -640,6 +713,7 @@ async function start() {
   S.signer = asciiSlug($("signer").value);
   S.session = +document.querySelector("input[name=session]:checked").value;
   S.quota = CONFIG.quota[S.session];
+  S.saved = [];          // "Xóa lượt cuối" chỉ tính các lượt của người/buổi đang quay
   if (!S.signer) { err.textContent = "Nhập tên người quay (có ít nhất một chữ cái hoặc số)."; err.hidden = false; return; }
   try { localStorage.setItem("vsign-setup", JSON.stringify({ signerName: $("signer").value, session: S.session })); } catch {}
 
@@ -713,7 +787,14 @@ async function main() {
   $("prev").onclick = () => move(-1);
   $("next").onclick = () => move(1);
   $("undo").onclick = undo;
-  $("camera").onchange = (e) => openCamera(e.target.value).catch((x) => say(cameraError(x).split("\n")[0], "bad"));
+  $("camera").onchange = async (e) => {
+    const previous = S.deviceId;
+    try { await openCamera(e.target.value); }
+    catch (x) {            // camera mới không mở được: quay về camera cũ thay vì để màn hình đen
+      say(cameraError(x).split("\n")[0], "bad");
+      try { await openCamera(previous); } catch { /* cả camera cũ cũng không mở lại được */ }
+    }
+  };
   $("change").onclick = () => { $("studio").hidden = true; $("setup").hidden = false; $("start").disabled = false; $("start").textContent = "Mở camera và bắt đầu"; };
   window.addEventListener("beforeunload", (e) => { if (Queue.busy || S.pending.size) e.preventDefault(); });
 }

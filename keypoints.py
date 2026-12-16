@@ -1,11 +1,6 @@
 """Trích đặc trưng MediaPipe Holistic dùng chung cho thu thập dữ liệu và suy luận.
 
-Mỗi khung hình cho một vector 1662 số, thứ tự cố định:
-    pose  33 điểm × (x, y, z, visibility) = 132
-    face 468 điểm × (x, y, z)             = 1404
-    tay trái  21 điểm × (x, y, z)         = 63
-    tay phải  21 điểm × (x, y, z)         = 63
-Bộ phận không phát hiện được thì điền 0.
+Mỗi khung hình cho một vector 1662 số (pose → face → tay trái → tay phải); bố cục chi tiết ở layout.py.
 
 Node camera lúc suy luận phải làm đúng như lúc thu thập: cắt vuông (center_square),
 đưa khung CHƯA lật gương vào detect, lấy mẫu CAPTURE_FPS khung/giây, rồi extract_keypoints.
@@ -22,15 +17,9 @@ import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
 
-N_POSE, N_FACE, N_HAND = 33, 468, 21
-POSE_DIM = N_POSE * 4      # 132
-FACE_DIM = N_FACE * 3      # 1404
-HAND_DIM = N_HAND * 3      # 63
-FEATURE_DIM = POSE_DIM + FACE_DIM + 2 * HAND_DIM   # 1662
-SEQUENCE_LENGTH = 30
-# Tập ViSignLanguage-Video gói một ký hiệu trong 30 khung trải ~2,5 giây (~12 khung/giây).
-# Thu thập và suy luận lấy mẫu cùng nhịp này để chuỗi tự quay khớp với dữ liệu công khai.
-CAPTURE_FPS = 12.0
+# kp.N_POSE, kp.FEATURE_DIM, kp.SEQUENCE_LENGTH... vẫn dùng được như trước
+from layout import (CAPTURE_FPS, FACE_DIM, FEATURE_DIM, HAND_DIM, N_FACE, N_HAND, N_POSE,  # noqa: F401
+                    POSE_DIM, SEQUENCE_LENGTH)
 
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/holistic_landmarker/"
@@ -109,6 +98,17 @@ def has_pose(result) -> bool:
 
 def has_face(result) -> bool:
     return bool(result.face_landmarks)
+
+
+def presence(result) -> tuple[bool, bool, bool]:
+    """(thấy tay, thấy người, thấy mặt) của một khung."""
+    return has_hand(result), has_pose(result), has_face(result)
+
+
+def presence_ratios(flags) -> tuple[float, float, float]:
+    """Danh sách presence() của các khung → tỉ lệ khung thấy (tay, người, mặt)."""
+    hand, pose, face = np.mean(np.asarray(flags, dtype=float).reshape(-1, 3), axis=0)
+    return float(hand), float(pose), float(face)
 
 
 _HAND_EDGES = [(c.start, c.end) for c in vision.HandLandmarksConnections.HAND_CONNECTIONS]
