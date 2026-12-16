@@ -26,18 +26,19 @@ import os
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
-
 import argparse
-import warnings
-import csv
+import contextlib
+import io
 import json
 import sys
 import time
+import warnings
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
+import dataio
 import features as ft
 
 warnings.filterwarnings("ignore", message=r"(?s).*tf.lite.Interpreter is deprecated")
@@ -51,29 +52,27 @@ RESULT_FIELDS = ["run", "model", "features", "params", "train_n", "val_n", "test
 
 # ---------------------------------------------------------------- dữ liệu
 
-def load_labels(path: Path) -> list[dict]:
-    return sorted(json.loads(path.read_text(encoding="utf-8")), key=lambda l: l["id"])
-
-
-def read_csv(path: Path) -> list[dict]:
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        return list(csv.DictReader(f))
+def load_sequence(path: Path) -> np.ndarray | None:
+    """Chuỗi (30, 1662) từ file .npy; None nếu thiếu file, sai kích thước hoặc có NaN/inf."""
+    if not path.is_file():
+        return None
+    x = np.load(path)
+    return x if x.shape == (ft.SEQUENCE_LENGTH, ft.RAW_DIM) and np.isfinite(x).all() else None
 
 
 def load_samples(data_dir: Path, labels: list[dict]) -> list[dict]:
     """Trả về danh sách {x: (30,1662) thô, y: chỉ số lớp, source: visl|own, signer, session}."""
     by_visl = {l["visl_dir"]: i for i, l in enumerate(labels)}
     by_id = {l["id"]: i for i, l in enumerate(labels)}
-    expected = (ft.SEQUENCE_LENGTH, ft.RAW_DIM)
     out, skipped = [], 0
 
     visl_dir = data_dir / "external" / "visl_keypoints"
     if (visl_dir / "manifest.csv").exists():
-        for r in read_csv(visl_dir / "manifest.csv"):
+        for r in dataio.read_csv(visl_dir / "manifest.csv"):
             if r.get("accepted") != "1" or r["slug"] not in by_visl or not r["file"]:
                 continue
-            x = np.load(visl_dir / r["file"])
-            if x.shape != expected or not np.isfinite(x).all():
+            x = load_sequence(visl_dir / r["file"])
+            if x is None:
                 skipped += 1
                 continue
             out.append({"x": x, "y": by_visl[r["slug"]], "source": "visl", "signer": "visl", "session": 1})
@@ -81,13 +80,9 @@ def load_samples(data_dir: Path, labels: list[dict]) -> list[dict]:
         print(f"! Không thấy {visl_dir / 'manifest.csv'} — bỏ qua tập ViSL.")
 
     if (data_dir / "manifest.csv").exists():
-        for r in read_csv(data_dir / "manifest.csv"):
-            path = data_dir / r["file"]
-            if not path.exists() or int(r["label_id"]) not in by_id:
-                skipped += 1
-                continue
-            x = np.load(path)
-            if x.shape != expected or not np.isfinite(x).all():
+        for r in dataio.read_csv(data_dir / "manifest.csv"):
+            x = load_sequence(data_dir / r["file"]) if int(r["label_id"]) in by_id else None
+            if x is None:
                 skipped += 1
                 continue
             out.append({"x": x, "y": by_id[int(r["label_id"])], "source": "own",
@@ -130,32 +125,30 @@ def make_splits(samples: list[dict], val_frac: float, seed: int):
     return rest[tr], rest[va], np.array(test_idx), test_source
 
 
-class SequenceBatches:
-    """Sinh batch có tăng cường dữ liệu mới ở mỗi epoch (keras.utils.PyDataset)."""
+def make_batches(x_norm, y, feature_set: str, batch_size: int, augment: bool, seed: int):
+    """Bộ sinh batch có tăng cường dữ liệu mới ở mỗi epoch (keras.utils.PyDataset).
+    Lớp khai báo trong hàm để chỉ import keras khi thật sự huấn luyện."""
+    import keras
 
-    def __new__(cls, *a, **k):
-        import keras
+    class SequenceBatches(keras.utils.PyDataset):
+        def __init__(self):
+            super().__init__()
+            self.rng = np.random.default_rng(seed)
+            self.allow_mirror = feature_set in ft.MIRROR_OK
+            self.order = self.rng.permutation(len(y))
 
-        class _Seq(keras.utils.PyDataset):
-            def __init__(self, x_norm, y, feature_set, batch_size, augment, seed):
-                super().__init__()
-                self.x, self.y, self.fs, self.bs, self.aug = x_norm, y, feature_set, batch_size, augment
-                self.rng = np.random.default_rng(seed)
-                self.allow_mirror = feature_set in ft.MIRROR_OK
-                self.order = self.rng.permutation(len(y))
+        def __len__(self):
+            return int(np.ceil(len(y) / batch_size))
 
-            def __len__(self):
-                return int(np.ceil(len(self.y) / self.bs))
+        def __getitem__(self, i):
+            idx = self.order[i * batch_size:(i + 1) * batch_size]
+            xs = [ft.augment(x_norm[j], self.rng, self.allow_mirror) if augment else x_norm[j] for j in idx]
+            return np.stack([ft.select(s, feature_set) for s in xs]), y[idx]
 
-            def __getitem__(self, i):
-                idx = self.order[i * self.bs:(i + 1) * self.bs]
-                xs = [ft.augment(self.x[j], self.rng, self.allow_mirror) if self.aug else self.x[j] for j in idx]
-                return np.stack([ft.select(s, self.fs) for s in xs]), self.y[idx]
+        def on_epoch_end(self):
+            self.order = self.rng.permutation(len(y))
 
-            def on_epoch_end(self):
-                self.order = self.rng.permutation(len(self.y))
-
-        return _Seq(*a, **k)
+    return SequenceBatches()
 
 
 # ---------------------------------------------------------------- mô hình
@@ -201,9 +194,6 @@ def build_model(name: str, n_features: int, n_classes: int):
 def export_tflite(model, path: Path) -> Path:
     """Chuyển sang TFLite. Các lớp RNN dùng unroll=True (30 bước cố định) nên chỉ cần phép toán TFLite gốc."""
     import tensorflow as tf
-
-    import contextlib
-    import io
 
     with contextlib.redirect_stdout(io.StringIO()):          # bỏ phần in chữ ký hàm dài dòng của Keras
         data = tf.lite.TFLiteConverter.from_keras_model(model).convert()
@@ -289,7 +279,7 @@ def run_experiment(args, model_name: str, feature_set: str, labels, samples, spl
     counts = np.bincount(y[tr], minlength=n_cls)
     class_weight = {c: float(len(tr) / (n_cls * max(n, 1))) for c, n in enumerate(counts)}
 
-    train_ds = SequenceBatches(x_norm[tr], y[tr], feature_set, args.batch, not args.no_augment, args.seed)
+    train_ds = make_batches(x_norm[tr], y[tr], feature_set, args.batch, not args.no_augment, args.seed)
     x_val = np.stack([ft.select(x, feature_set) for x in x_norm[va]])
     x_test = np.stack([ft.select(x, feature_set) for x in x_norm[te]])
     cbs = [
@@ -334,13 +324,7 @@ def run_experiment(args, model_name: str, feature_set: str, labels, samples, spl
     }
     (out / "metrics.json").write_text(json.dumps({**metrics, "seed": args.seed, "tflite_keras_agreement": agree}, indent=2),
                                       encoding="utf-8")
-    results = Path(args.runs_dir) / "results.csv"
-    new = not results.exists()
-    with results.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=RESULT_FIELDS)
-        if new:
-            w.writeheader()
-        w.writerow(metrics)
+    dataio.append_csv(Path(args.runs_dir) / "results.csv", RESULT_FIELDS, metrics, bom=False)
     print(f"→ val {val_acc:.1%} | test {acc:.1%} | F1 {f1:.3f} | TFLite {tflite_ms:.1f} ms "
           f"({metrics['tflite_kb']} KB) | {epochs_run} epoch, {minutes:.1f} phút | {out}")
     return metrics
@@ -364,7 +348,10 @@ def main() -> int:
     p.add_argument("--verbose", action="store_true", help="in tiến trình từng epoch")
     a = p.parse_args()
 
-    labels = load_labels(Path(a.labels))
+    try:
+        labels = dataio.load_labels(Path(a.labels))
+    except ValueError as e:
+        sys.exit(str(e))
     samples = load_samples(Path(a.data_dir), labels)
     if not samples:
         sys.exit("Không có dữ liệu. Chép data/external/visl_keypoints/ (prepare_visl.py) "

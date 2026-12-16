@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+import dataio
 import features as ft
 import train as T
 
@@ -41,6 +42,7 @@ def main() -> int:
     p.add_argument("last", nargs="?", type=int, default=0, help="chỉ lấy N lần chạy mới nhất (0 = tất cả)")
     p.add_argument("--data-dir", default=str(ROOT / "data"))
     p.add_argument("--runs-dir", default=str(ROOT / "runs"))
+    p.add_argument("--labels", default=str(ROOT / "labels.json"))
     p.add_argument("--val-frac", type=float, default=0.15)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--top", type=int, default=12, help="số cặp nhầm lẫn in ra")
@@ -48,7 +50,7 @@ def main() -> int:
 
     import keras
 
-    labels = T.load_labels(ROOT / "labels.json")
+    labels = dataio.load_labels(Path(a.labels))
     names = [l["slug"] for l in labels]
     samples = T.load_samples(Path(a.data_dir), labels)
     tr, va, te, src = T.make_splits(samples, a.val_frac, a.seed)

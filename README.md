@@ -2,23 +2,21 @@
 
 **Real-time Vietnamese Sign Language recognition with IoT.**
 
-VSign films a person signing with a webcam, recognizes the sign with MediaPipe Holistic and an LSTM model, and sends the result over MQTT to an ESP32 device. The device shows the word on an OLED screen and signals it with an LED and a buzzer. The goal is to help deaf and hearing people communicate more easily.
+VSign films a person signing with a webcam, recognizes the sign with MediaPipe Holistic and a Transformer model, and sends the result over MQTT to an ESP32 device. The device shows a full Vietnamese sentence for the sign on an OLED screen, signals it with an LED and a buzzer, and raises an alarm (buzzer, LED, email) on the emergency signs *Cứu* and *Giúp*. The goal is to help deaf and hearing people communicate more easily.
 
 > Course project for CE340 (University of Information Technology, VNU-HCM).
 
 ## How it works
 
 ```
-Webcam ──► Camera node ──► MQTT broker ──► Inference service ──► MQTT broker ──► ESP32 (OLED, LED, buzzer)
-           (MediaPipe       (Mosquitto)    (LSTM model)          sign/prediction └► Node-RED dashboard
-            keypoints)
-           sign/keypoints
+Webcam / browser ──► MediaPipe Holistic ──► sign segmentation ──► Transformer ──► Mosquitto ──► ESP32 (OLED, LED, buzzer, email)
+(infer_live.py or    (1662 numbers/frame)   + non-sign filter     (TFLite)        sign/prediction └► Node-RED / web demo
+ demo_server.py)                            (segment.py)          ≥ 60% only      vsign/alert ◄──┘  (alarm, acknowledgement)
 ```
 
-1. **Camera node**: extracts 30 frames × 1662 keypoints per sign with MediaPipe Holistic and publishes them to `sign/keypoints`.
-2. **Inference service**: classifies the sequence and publishes the label, confidence and timestamp to `sign/prediction`.
-3. **ESP32 device**: shows the Vietnamese word (with accents) on a 1.3" 128×64 OLED.
-4. **Node-RED dashboard**: shows the current label, a confidence chart and the recognition history.
+1. **Laptop** (`infer_live.py`, or `demo_server.py` behind a web page): crops the camera frame to a center square, runs MediaPipe Holistic, cuts each sign from the wrist movement, drops segments that are not signs, classifies the 30 frames, and publishes sure results (≥ 60%) to `sign/prediction`.
+2. **ESP32 device**: shows a polite sentence for the sign (with accents) on a 1.3" 128×64 OLED; *Cứu* / *Giúp* raise an alarm, published on `vsign/alert` and emailed over Gmail.
+3. **Node-RED dashboard / web demo**: show the alarm and device state and acknowledge the alarm (`vsign/alert/ack`).
 
 ## Status
 
@@ -26,13 +24,15 @@ Webcam ──► Camera node ──► MQTT broker ──► Inference service �
 |---|---|
 | Keypoint extraction (`keypoints.py`) | ✅ Done |
 | Webcam data collection tool (`collect_data.py`) | ✅ Done |
-| ViSignLanguage-Video preprocessing (`prepare_visl.py`) | ✅ Done: 970 samples for 30 signs |
+| ViSignLanguage-Video preprocessing (`prepare_visl.py`) | ✅ Done: 973 samples for 30 signs |
 | Training pipeline (`train.py`, `features.py`) | ✅ Done: LSTM / GRU / Transformer, TFLite export |
-| Remote collection web app (`webapp/`, `import_web_takes.py`) | ✅ Built, not deployed yet |
-| Self-recorded data (2 signers × 2 sessions) | 🚧 To record |
-| Trained model (≥ 85% on session-2 test) | 🚧 Waiting for data |
-| ESP32 firmware with emergency alarm, Node-RED alarm flow | ✅ Built, not tested on the hardware yet |
-| Node-RED full dashboard (confidence chart, history) | 🚧 In progress |
+| Remote collection web app (`webapp/`, `import_web_takes.py`) | ✅ Deployed on Vercel |
+| Self-recorded data (2 signers × 2 sessions) | ✅ 298 takes imported (see `docs/ket_qua_training.md`) |
+| Trained model (≥ 85% on session-2 test) | ✅ Transformer + `upper_xy`: 85.7% (85.5% ± 2.0 over 5 seeds) |
+| Live recognition with segmentation and non-sign filter (`infer_live.py`, `segment.py`) | ✅ Done |
+| ESP32 firmware with emergency alarm and email, web demo | ✅ Done, tested on the hardware |
+| Node-RED alarm flow | ✅ Built, not tested in a running Node-RED yet |
+| Node-RED full dashboard (confidence chart, history) | 🚧 Not built: the flow shows only the latest sign and an alarm log |
 
 ## Vocabulary
 
@@ -154,9 +154,19 @@ To check the pipeline repeatably, run it on video files or web app zips (`video.
 
 On the 119 session-2 test clips (`data/drive_check/*/buoi2`), this live pipeline cuts exactly one sign per clip and scores 85.7% top-1 / 93.3% top-3 with the default model, the same as `train.py` on the imported test set (86.6% / 96.6% with the 5-seed ensemble). Played back as one continuous stream per signer, it finds 59/59 and 60/60 signs.
 
-**Ignoring movement that is not a sign.** The model always picks one of the 30 signs, even when nobody is signing. When the hands are out of frame or only the face is visible, MediaPipe still *guesses* where the shoulders and wrists are, the guesses jitter, and the segmenter takes that for a sign (live logs showed 80–90% confidence for segments with no hand in any frame). So before the model runs, `segment.reject_reason` drops a segment when a hand is seen in fewer than 40% of its sign frames, when the median wrist visibility is below 0.6, or when it was force-cut for being longer than `--max-sign`. On the 323 segments cut from real takes in `data/drive_check`, the lowest values are 48% and 0.87 and none is force-cut, so no real sign is dropped; all 12 segments logged while not signing were dropped. Dropped segments are printed as `bỏ qua …` and never published. `--no-gate` turns this off.
+**Ignoring movement that is not a sign.** The model always picks one of the 30 signs, even when nobody is signing. When the hands are out of frame or only the face is visible, MediaPipe still *guesses* where the shoulders and wrists are, the guesses jitter, and the segmenter takes that for a sign (live logs showed 80–90% confidence for segments with no hand in any frame). So before the model runs, `segment.reject_reason` drops a segment when a hand is seen in fewer than 40% of its sign frames, when the median wrist visibility is below 0.6, when it was force-cut for being longer than `--max-sign`, or when the sign part is shorter than 0.6 s (the shortest real sign is 0.76 s; a 0.3 s twitch came out as *Mua* 93% live). On the 323 segments cut from real takes in `data/drive_check`, the lowest values are 48% and 0.87 and none is force-cut, so no real sign is dropped; of the 12 segments logged while not signing, 11 were dropped (9 with no hand in any frame, 4 force-cut, some both) and the 12th, with the hands in view, came out at 40% confidence, below the MQTT threshold, so none reached the ESP32. Dropped segments are printed as `bỏ qua …` and never published. `--no-gate` turns this off.
 
-`--mqtt HOST[:PORT]` (needs `pip install paho-mqtt`) also publishes each result to `sign/prediction` as JSON: `label`, `text`, `confidence`, `sure`, `timestamp`, `top3`. Only sure results (top-1 ≥ `--min-conf`, default 60%) are published; `--publish-unsure` sends the rest too. At 60%, 96% of real signs are still sent and 94.2% of those are right (92.8% at 50%).
+`--mqtt HOST[:PORT]` (needs `pip install paho-mqtt`) also publishes each result to `sign/prediction` as JSON: `label`, `text`, `confidence`, `sure`, `timestamp`, `top3`. Only sure results (top-1 ≥ `--min-conf`, default 60%) are published; `--publish-unsure` sends the rest too. The threshold trades signs sent for fewer wrong or junk results reaching the ESP32. On the 119 session-2 test clips:
+
+| `--min-conf` | Real signs sent | Right among those sent |
+|---|---|---|
+| 50% | 96.6% | 87.8% |
+| **60% (default)** | **92.4%** | **90.9%** |
+| 80% | 85.7% | 92.2% |
+| 85% | 83.2% | 91.9% |
+| 90% | 78.2% | 93.5% |
+
+Junk segments in live use often scored 70–81%, so a higher threshold such as `--min-conf 0.85` blocks more of them, at the cost of more real signs having to be signed again.
 
 ### Web demo
 
@@ -178,7 +188,7 @@ The firmware in `firmware/` (PlatformIO) subscribes to `sign/prediction` and sho
 cd firmware && pio run -t upload && pio device monitor     # hardware check first: pio run -e hwtest -t upload
 ```
 
-**Emergency alarm.** When the sign is *Cứu* or *Giúp* (`EMERGENCY_LABELS` in `firmware/include/config.h`), the model is sure and its confidence is at least `ALERT_MIN_CONF` (60%), the device raises an alarm: the LED blinks fast, the buzzer sounds continuously, the screen flashes *BÁO ĐỘNG*, and an alert goes to Node-RED. It lasts until someone acknowledges it, with the **BOOT** button on the board or *Xác nhận* on the dashboard. After `ALERT_SILENCE_MS` (60 s) without an acknowledgement the buzzer stops, but the LED keeps blinking until someone acknowledges. Holding BOOT for 2 s raises an SOS alarm by hand. The firmware runs the hardware and the alarm in their own FreeRTOS task, so the alarm keeps sounding while WiFi or the broker is reconnecting. Set `BUZZER_PASSIVE 1` if your buzzer only sounds with the 2 kHz pulse in `hwtest`; you then get a two-tone siren.
+**Emergency alarm.** When the sign is *Cứu* or *Giúp* (`EMERGENCY_LABELS` in `firmware/include/config.h`), the model is sure and its confidence is at least `ALERT_MIN_CONF` (60%), the device raises an alarm: the LED blinks fast, the buzzer sounds continuously, the screen flashes *BÁO ĐỘNG*, and an alert goes to Node-RED. It lasts until someone acknowledges it, with the **BOOT** button on the board or *Xác nhận* on the dashboard. After `ALERT_SILENCE_MS` (5 minutes) without an acknowledgement the buzzer stops and the LED switches from fast blinking to a short flash every second until someone acknowledges. Holding BOOT for 2 s raises an SOS alarm by hand. The firmware runs the hardware and the alarm in their own FreeRTOS task, so the alarm keeps sounding while WiFi or the broker is reconnecting. Set `BUZZER_PASSIVE 1` if your buzzer only sounds with the 2 kHz pulse in `hwtest`; you then get a two-tone siren.
 
 | Topic | Direction | Payload |
 |---|---|---|
@@ -187,7 +197,7 @@ cd firmware && pio run -t upload && pio device monitor     # hardware check firs
 | `vsign/alert/ack` | Node-RED → ESP32, **not retained** | `{"by": "dashboard"}` |
 | `vsign/device/<id>/status` | ESP32 → Node-RED, retained, Last Will | `online` / `offline` |
 
-**Email to family members.** The ESP32 can also email the alarm itself, over SMTP with TLS to Gmail (`smtp.gmail.com:465`, checked against the Google Trust Services roots in `firmware/include/mail_ca.h`). It does not go through the laptop, so the SOS button still sends mail when the laptop is off. It sends one mail when an alarm starts, one when someone acknowledges it, and one if nobody does within 60 s. A repeated sign during the same alarm does not send another mail. Mail runs in its own FreeRTOS task, retries up to 4 times, and waits for WiFi and the NTP clock (needed to check the TLS certificate and to date the mail). To turn it on:
+**Email to family members.** The ESP32 can also email the alarm itself, over SMTP with TLS to Gmail (`smtp.gmail.com:465`, checked against the Google Trust Services roots in `firmware/include/mail_ca.h`). It does not go through the laptop, so the SOS button still sends mail when the laptop is off. It sends one mail when an alarm starts, one when someone acknowledges it, and one if nobody does within 5 minutes. A repeated sign during the same alarm does not send another mail. Mail runs in its own FreeRTOS task, retries up to 4 times, and waits for WiFi and the NTP clock (needed to check the TLS certificate and to date the mail). To turn it on:
 
 1. Create a separate Gmail account for the device (not a personal one: its password is stored on the ESP32).
 2. Turn on 2-Step Verification for that account, then create an app password at <https://myaccount.google.com/apppasswords>.
@@ -212,14 +222,16 @@ mosquitto_pub -h localhost -t vsign/alert/ack -m '{"by":"dashboard"}'
 
 ```
 VSign/
+├── layout.py          # Keypoint vector layout: sizes, slices, landmark indices (single source of truth)
 ├── keypoints.py       # MediaPipe Holistic feature extraction (shared by all tools)
+├── dataio.py          # Labels and CSV manifests/logs, shared data-quality thresholds
 ├── collect_data.py    # Webcam recording tool
 ├── prepare_visl.py    # ViSignLanguage-Video → keypoints
 ├── import_web_takes.py # Web app takes (zip on Drive) → keypoints
 ├── segment.py         # Sign segmentation (wrists leave / return to rest), offline and live
 ├── infer_live.py      # Live recognition from the webcam (or video files) for testing the model
 ├── demo_server.py     # Web demo server: same pipeline as infer_live.py, MQTT to the ESP32
-├── demo/              # Web demo page (camera, result, sentence, IoT panel, alarm acknowledgement)
+├── demo/              # Web demo page (camera, skeleton, signs sent/skipped, IoT panel, alarm acknowledgement)
 ├── firmware/          # ESP32 firmware (PlatformIO): display, emergency alarm, alarm email, hardware test
 ├── nodered/           # Node-RED flow: alarm dashboard and acknowledgement
 ├── vercel.json        # Vercel deploy config for webapp/

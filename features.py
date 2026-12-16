@@ -19,17 +19,14 @@ from __future__ import annotations
 
 import numpy as np
 
-N_POSE, N_FACE, N_HAND = 33, 468, 21
-POSE_DIM, FACE_DIM, HAND_DIM = N_POSE * 4, N_FACE * 3, N_HAND * 3
-RAW_DIM = POSE_DIM + FACE_DIM + 2 * HAND_DIM          # 1662
-SEQUENCE_LENGTH = 30
+from layout import (FACE, FACE_DIM, FEATURE_DIM, HAND_DIM, HANDS, L_SHOULDER, LEFT_HAND, N_FACE,  # noqa: F401
+                    N_HAND, N_POSE, N_UPPER, POSE, POSE_DIM, R_SHOULDER, RIGHT_HAND, SEQUENCE_LENGTH)
 
-N_UPPER = 23                                           # pose 0–22: mặt, vai, tay; 23–32 là hông/chân
+RAW_DIM = FEATURE_DIM                                  # 1662
 FEATURE_SETS = {"full": RAW_DIM, "pose_hands": POSE_DIM + 2 * HAND_DIM,
                 "upper_xy": 2 * (N_UPPER + 2 * N_HAND)}   # 1662, 258, 130
 MIRROR_OK = ("pose_hands", "upper_xy")                 # bộ không chứa lưới mặt thì lật gương được
 
-L_SHOULDER, R_SHOULDER = 11, 12
 # cặp điểm pose trái/phải (dùng khi lật gương)
 POSE_MIRROR_PAIRS = [(1, 4), (2, 5), (3, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16), (17, 18),
                      (19, 20), (21, 22), (23, 24), (25, 26), (27, 28), (29, 30), (31, 32)]
@@ -39,14 +36,18 @@ def split_parts(seq: np.ndarray):
     """(T, 1662) → pose (T,33,4), face (T,468,3), tay trái (T,21,3), tay phải (T,21,3). Trả về bản sao."""
     seq = np.asarray(seq, dtype=np.float32)
     t = seq.shape[0]
-    a, b, c = POSE_DIM, POSE_DIM + FACE_DIM, POSE_DIM + FACE_DIM + HAND_DIM
-    return (seq[:, :a].reshape(t, N_POSE, 4).copy(), seq[:, a:b].reshape(t, N_FACE, 3).copy(),
-            seq[:, b:c].reshape(t, N_HAND, 3).copy(), seq[:, c:].reshape(t, N_HAND, 3).copy())
+    return (seq[:, POSE].reshape(t, N_POSE, 4).copy(), seq[:, FACE].reshape(t, N_FACE, 3).copy(),
+            seq[:, LEFT_HAND].reshape(t, N_HAND, 3).copy(), seq[:, RIGHT_HAND].reshape(t, N_HAND, 3).copy())
 
 
 def join_parts(pose, face, lh, rh) -> np.ndarray:
     t = pose.shape[0]
     return np.concatenate([pose.reshape(t, -1), face.reshape(t, -1), lh.reshape(t, -1), rh.reshape(t, -1)], axis=1)
+
+
+def _present(part: np.ndarray) -> np.ndarray:
+    """(T, N): điểm có phát hiện (không phải toàn số 0)."""
+    return np.abs(part[..., :3]).sum(-1) > 0
 
 
 def _body_frame(pose: np.ndarray) -> tuple[np.ndarray, float] | None:
@@ -68,7 +69,7 @@ def normalize(seq: np.ndarray) -> np.ndarray:
         return join_parts(pose, face, lh, rh)
     center, scale = frame
     for part in (pose, face, lh, rh):
-        present = np.abs(part[..., :3]).sum(-1) > 0          # (T, N): điểm có phát hiện
+        present = _present(part)
         xyz = part[..., :3]
         xyz[..., :2] -= center
         xyz /= scale
@@ -80,11 +81,11 @@ def select(seq: np.ndarray, feature_set: str) -> np.ndarray:
     if feature_set == "full":
         return seq
     if feature_set == "pose_hands":
-        return np.concatenate([seq[:, :POSE_DIM], seq[:, POSE_DIM + FACE_DIM:]], axis=1)
+        return np.concatenate([seq[:, POSE], seq[:, HANDS]], axis=1)
     if feature_set == "upper_xy":
         t = seq.shape[0]
-        pose = seq[:, :POSE_DIM].reshape(t, N_POSE, 4)[:, :N_UPPER, :2]
-        hands = seq[:, POSE_DIM + FACE_DIM:].reshape(t, 2 * N_HAND, 3)[:, :, :2]
+        pose = seq[:, POSE].reshape(t, N_POSE, 4)[:, :N_UPPER, :2]
+        hands = seq[:, HANDS].reshape(t, 2 * N_HAND, 3)[:, :, :2]
         return np.concatenate([pose.reshape(t, -1), hands.reshape(t, -1)], axis=1)
     raise ValueError(f"feature_set không hợp lệ: {feature_set}")
 
@@ -101,10 +102,10 @@ def preprocess(seq: np.ndarray, feature_set: str) -> np.ndarray:
 
 def mirror(seq: np.ndarray) -> np.ndarray:
     """Lật gương chuỗi ĐÃ chuẩn hóa (gốc ở giữa hai vai): đổi dấu x, đổi tay trái ↔ phải và các điểm pose trái ↔ phải.
-    Không lật được lưới mặt (thiếu bảng đối xứng 468 điểm) nên chỉ dùng cho bộ "pose_hands"."""
+    Không lật được lưới mặt (thiếu bảng đối xứng 468 điểm) nên chỉ dùng cho các bộ trong MIRROR_OK."""
     pose, face, lh, rh = split_parts(seq)
     for part in (pose, lh, rh):
-        present = np.abs(part[..., :3]).sum(-1) > 0
+        present = _present(part)
         part[..., 0] = np.where(present, -part[..., 0], 0.0)
     for a, b in POSE_MIRROR_PAIRS:
         pose[:, [a, b]] = pose[:, [b, a]]
@@ -126,7 +127,7 @@ def augment(seq: np.ndarray, rng: np.random.Generator, allow_mirror: bool) -> np
     ang = np.deg2rad(rng.uniform(-8, 8))
     rot = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]], dtype=np.float32)
     for part in (pose, face, lh, rh):
-        present = np.abs(part[..., :3]).sum(-1) > 0
+        present = _present(part)
         xyz = part[..., :3]
         xyz[..., :2] = xyz[..., :2] @ rot.T
         xyz *= scale

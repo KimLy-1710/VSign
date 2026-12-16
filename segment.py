@@ -18,8 +18,7 @@ from typing import Any
 
 import numpy as np
 
-N_POSE = 33
-SEQUENCE_LENGTH = 30
+from layout import HANDS, L_SHOULDER, L_WRIST, N_POSE, POSE, R_SHOULDER, R_WRIST, SEQUENCE_LENGTH
 
 # Đo trên 931 mẫu ViSL của 30 ký hiệu (cùng cách đo hoạt động, theo vai): ký hiệu chiếm trung vị 22/30 khung,
 # trước đó ~3 khung nghỉ, sau đó ~4 khung nghỉ.
@@ -35,21 +34,31 @@ MIN_ACTIVE_S = 0.1        # đợt "rời nghỉ" ngắn hơn (một hai khung n
 # vị trí vai/cổ tay; điểm đoán rung nên bộ cắt tưởng là đang ký, còn mô hình luôn chọn 1 trong 30 lớp, kể cả 80–90%.
 # Đo trên 323 đoạn cắt từ lượt quay thật (data/drive_check, cùng pipeline trực tiếp): thấy tay ≥ 48% số khung phần
 # giữa (99% đoạn ≥ 66%), độ hiện rõ cổ tay (visibility) ≥ 0,87, không đoạn nào bị cắt cưỡng bức vì quá dài.
-# 12 đoạn ghi được lúc không ký trước camera: 9 đoạn không thấy tay khung nào, cổ tay 0,12–0,51.
+# 12 đoạn ghi được lúc không ký trước camera (data/live_log/20261130-233229): 11 đoạn bị loại (9 đoạn không thấy tay
+# khung nào, 4 đoạn bị cắt vì quá dài, cổ tay 0,12–0,51); đoạn còn lại thấy tay rõ, chỉ chặn được nhờ ngưỡng 60%.
 MIN_HAND_FRAC = 0.4       # tỉ lệ khung thấy ít nhất một bàn tay, trong phần ký hiệu của cửa sổ
 MIN_WRIST_VIS = 0.6       # trung vị visibility của cổ tay rõ hơn, trong phần ký hiệu
-_HANDS = slice(N_POSE * 4 + 468 * 3, N_POSE * 4 + 468 * 3 + 2 * 21 * 3)
+MIN_SIGN_DUR_S = 0.6      # ký hiệu thật ngắn nhất 0,76 s (323 đoạn); đoạn rác lúc chạy thật có cái chỉ 0,3 s mà ra 93%
+CORE_FRAMES = SEQUENCE_LENGTH - LEAD_FRAMES - TAIL_FRAMES    # số khung phần ký hiệu trong cửa sổ 30 khung
 
 
-def reject_reason(seq: np.ndarray, note: str = "") -> str | None:
-    """Lý do đoạn (30, 1662) không phải một ký hiệu đáng nhận diện, hoặc None nếu dùng được."""
+def _pose(seq: np.ndarray) -> np.ndarray:
+    """(T, 1662) → pose (T, 33, 4)."""
+    return seq[:, POSE].reshape(len(seq), N_POSE, 4)
+
+
+def reject_reason(seq: np.ndarray, note: str = "", duration_s: float | None = None) -> str | None:
+    """Lý do đoạn (30, 1662) không phải một ký hiệu đáng nhận diện, hoặc None nếu dùng được.
+    duration_s: độ dài phần ký hiệu (t_off - t_on), None thì không kiểm tra."""
     if note == "max_len":
         return "quá dài, có lẽ không phải ký hiệu"
+    if duration_s is not None and duration_s < MIN_SIGN_DUR_S:
+        return f"quá ngắn ({duration_s:.1f} s), có lẽ chỉ là cử động"
     core = seq[LEAD_FRAMES:SEQUENCE_LENGTH - TAIL_FRAMES]
-    hand = float((np.abs(core[:, _HANDS]).sum(1) > 0).mean())
+    hand = float((np.abs(core[:, HANDS]).sum(1) > 0).mean())
     if hand < MIN_HAND_FRAC:
         return f"không thấy tay ({hand:.0%} số khung)"
-    vis = float(np.median(core[:, :N_POSE * 4].reshape(len(core), N_POSE, 4)[:, [15, 16], 3].max(1)))
+    vis = float(np.median(_pose(core)[:, [L_WRIST, R_WRIST], 3].max(1)))
     if vis < MIN_WRIST_VIS:
         return f"cổ tay không rõ trong khung (visibility {vis:.2f})"
     return None
@@ -57,11 +66,12 @@ def reject_reason(seq: np.ndarray, note: str = "") -> str | None:
 
 def wrist_rel(seq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(T, 1662) → (vị trí hai cổ tay so với giữa vai, theo độ rộng vai (T, 2, 2); khung thấy vai (T,))."""
-    P = seq[:, :N_POSE * 4].reshape(len(seq), N_POSE, 4)
-    seen = P[:, 11, 3] > 0
-    sw = np.linalg.norm(P[:, 11, :2] - P[:, 12, :2], axis=1)
+    pose = _pose(seq)
+    ls, rs = pose[:, L_SHOULDER, :2], pose[:, R_SHOULDER, :2]
+    seen = pose[:, L_SHOULDER, 3] > 0        # pose có hay không là cho cả 33 điểm, nên xem một vai là đủ
+    sw = np.linalg.norm(ls - rs, axis=1)
     sw[~seen | (sw <= 0)] = np.nan
-    rel = (P[:, [15, 16], :2] - ((P[:, 11, :2] + P[:, 12, :2]) / 2)[:, None, :]) / sw[:, None, None]
+    rel = (pose[:, [L_WRIST, R_WRIST], :2] - ((ls + rs) / 2)[:, None, :]) / sw[:, None, None]
     return rel, seen
 
 
@@ -108,9 +118,9 @@ def active_frames(a: np.ndarray, ts: np.ndarray) -> np.ndarray:
 def sign_window(t_on: float, t_off: float, t_first: float, t_last: float) -> tuple[float, float]:
     """Cửa sổ quanh ký hiệu [t_on, t_off]: ký hiệu chiếm (30 - LEAD - TAIL)/30 như ViSL; thiếu khung nghỉ ở mép
     (t_first, t_last) thì lấy tới mép."""
-    core = SEQUENCE_LENGTH - LEAD_FRAMES - TAIL_FRAMES
     span = t_off - t_on
-    return max(t_first, t_on - span * LEAD_FRAMES / core), min(t_last, t_off + span * TAIL_FRAMES / core)
+    return (max(t_first, t_on - span * LEAD_FRAMES / CORE_FRAMES),
+            min(t_last, t_off + span * TAIL_FRAMES / CORE_FRAMES))
 
 
 def pick_indices(ts: np.ndarray, w0: float, w1: float) -> list[int]:
@@ -193,8 +203,7 @@ class LiveSegmenter:
                 out = self._finish("max_len")
                 self.need_rest = True
             else:
-                span = self.t_off - self.t_on
-                tail = span * TAIL_FRAMES / (SEQUENCE_LENGTH - LEAD_FRAMES - TAIL_FRAMES)
+                tail = (self.t_off - self.t_on) * TAIL_FRAMES / CORE_FRAMES
                 in_run = self.run_start is not None and self.run_start > self.t_off   # đợt mới, chưa đủ dài
                 if not in_run and t - self.t_off >= max(self.end_hold_s, tail):
                     out = self._finish("")

@@ -28,8 +28,6 @@ Kết quả:
 from __future__ import annotations
 
 import argparse
-import csv
-import json
 import re
 import sys
 import time
@@ -41,6 +39,7 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+import dataio
 import keypoints as kp
 
 ROOT = Path(__file__).resolve().parent
@@ -62,15 +61,10 @@ def ascii_slug(text: str) -> str:
 
 
 def load_labels(path: Path) -> list[dict]:
-    labels = json.loads(path.read_text(encoding="utf-8"))
-    ids = [l["id"] for l in labels]
-    slugs = [l["slug"] for l in labels]
-    if len(set(ids)) != len(ids) or len(set(slugs)) != len(slugs):
-        sys.exit(f"{path}: id hoặc slug bị trùng.")
-    for l in labels:
-        if not re.fullmatch(r"[a-z0-9_]+", l["slug"]):
-            sys.exit(f"{path}: slug '{l['slug']}' chỉ được gồm a-z, 0-9 và dấu gạch dưới.")
-    return sorted(labels, key=lambda l: l["id"])
+    try:
+        return dataio.load_labels(path)
+    except ValueError as e:
+        sys.exit(str(e))
 
 
 def label_dir(data_dir: Path, label: dict) -> Path:
@@ -89,25 +83,13 @@ def count_sequences(data_dir: Path, label: dict, signer: str | None = None, sess
 
 
 def append_manifest(data_dir: Path, row: dict) -> None:
-    path = data_dir / "manifest.csv"
-    new = not path.exists()
-    with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=MANIFEST_FIELDS)
-        if new:
-            w.writeheader()
-        w.writerow(row)
+    dataio.append_csv(data_dir / "manifest.csv", MANIFEST_FIELDS, row)
 
 
 def remove_from_manifest(data_dir: Path, rel_file: str) -> None:
     path = data_dir / "manifest.csv"
-    if not path.exists():
-        return
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        rows = [r for r in csv.DictReader(f) if r["file"] != rel_file]
-    with path.open("w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=MANIFEST_FIELDS)
-        w.writeheader()
-        w.writerows(rows)
+    if path.exists():
+        dataio.write_csv(path, MANIFEST_FIELDS, [r for r in dataio.read_csv(path) if r["file"] != rel_file])
 
 
 def summary(data_dir: Path, labels: list[dict], target: int) -> int:
@@ -263,13 +245,13 @@ def collect(args, labels: list[dict]) -> None:
             if state == RECORDING and now >= t_next:      # chỉ lấy ~args.fps khung/giây
                 t_next += 1.0 / args.fps
                 buf.append(kp.extract_keypoints(result))
-                flags.append((kp.has_hand(result), kp.has_pose(result), kp.has_face(result)))
+                flags.append(kp.presence(result))
                 if len(buf) == kp.SEQUENCE_LENGTH:
-                    hand_ratio, pose_ratio, face_ratio = (float(np.mean([f[i] for f in flags])) for i in range(3))
+                    hand_ratio, pose_ratio, face_ratio = kp.presence_ratios(flags)
                     fps = (kp.SEQUENCE_LENGTH - 1) / max(now - t_first, 1e-6)
                     if hand_ratio < args.min_hand_ratio:
                         say(f"LOAI: chi thay tay o {hand_ratio:.0%} so khung - quay lai", (0, 0, 255))
-                    elif pose_ratio < 0.8:
+                    elif pose_ratio < dataio.MIN_POSE_RATIO:
                         say(f"LOAI: chi thay nguoi o {pose_ratio:.0%} so khung - quay lai", (0, 0, 255))
                     else:
                         seq_no += 1
@@ -378,7 +360,7 @@ def main(argv=None) -> int:
     p.add_argument("--countdown", type=float, default=2.0, help="số giây chuẩn bị trước mỗi lượt")
     p.add_argument("--fps", type=float, default=kp.CAPTURE_FPS,
                    help="số khung lấy mỗi giây khi quay (mặc định 12: 30 khung ≈ 2,5 giây, khớp tập công khai)")
-    p.add_argument("--min-hand-ratio", type=float, default=0.5,
+    p.add_argument("--min-hand-ratio", type=float, default=dataio.MIN_HAND_RATIO,
                    help="loại lượt quay nếu tỉ lệ khung thấy tay thấp hơn mức này")
     p.add_argument("--summary", action="store_true", help="chỉ thống kê và kiểm tra dữ liệu đã quay")
     args = p.parse_args(argv)

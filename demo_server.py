@@ -44,7 +44,7 @@ import cv2
 import numpy as np
 
 import keypoints as kp
-from infer_live import DEFAULT_RUN, Predictor, Sink, resolve_runs
+from infer_live import Predictor, Sink, add_recognition_args, new_log_dir, parse_broker, resolve_runs
 from segment import ACTIVE_SW, LiveSegmenter
 
 ROOT = Path(__file__).resolve().parent
@@ -70,13 +70,12 @@ class Iot:
         if not broker:
             return
         import paho.mqtt.client as mqtt
-        host, _, port = broker.partition(":")
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"vsign-demo-{os.getpid()}")
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
         self.client.reconnect_delay_set(1, 10)
-        self.client.connect_async(host, int(port or 1883))   # broker chưa chạy thì tự thử lại, server vẫn lên
+        self.client.connect_async(*parse_broker(broker))   # broker chưa chạy thì tự thử lại, server vẫn lên
         self.client.loop_start()
 
     def _on_connect(self, client, userdata, flags, reason, props=None):
@@ -133,11 +132,15 @@ def landmarks_json(result) -> dict:
             "right": pts(result.right_hand_landmarks), "face": pts((result.face_landmarks or [])[:kp.N_FACE], 6)}
 
 
+class SessionEnded(Exception):
+    """Khung gửi tới một phiên camera đã dừng hoặc đã bị phiên mới thay thế."""
+
+
 class Engine:
     """Một phiên camera: Holistic (chế độ VIDEO, timestamp tăng dần) + bộ cắt ký hiệu. Một khung xử lý một lúc."""
 
-    def __init__(self, predictor: Predictor, sink: Sink, args):
-        self.pred, self.sink, self.args = predictor, sink, args
+    def __init__(self, sink: Sink, args):
+        self.sink, self.args = sink, args
         self.lock = threading.Lock()
         self.holistic = None
         self.seg: LiveSegmenter | None = None
@@ -176,7 +179,7 @@ class Engine:
             raise ValueError("không giải mã được ảnh JPEG")
         with self.lock:
             if session != self.session or self.holistic is None:
-                raise LookupError("phiên camera đã kết thúc, bấm Bắt đầu lại")
+                raise SessionEnded("phiên camera đã kết thúc, bấm Bắt đầu lại")
             t0 = time.perf_counter()
             stamp = max(int(round(t_ms)), self.last_ms + 1)    # Holistic VIDEO cần timestamp tăng dần
             self.last_ms = stamp
@@ -199,12 +202,11 @@ class App:
         self.args = args
         self.predictor = Predictor(resolve_runs(args))
         print(f"Mô hình: {self.predictor.describe()}")
-        sink_args = argparse.Namespace(min_conf=args.min_conf, save=args.save, save_dir=None, mqtt=None,
-                                       topic=args.topic, no_gate=args.no_gate, publish_unsure=False)
-        self.sink = Sink(self.predictor, sink_args)
         self.iot = Iot(None if args.no_mqtt else args.mqtt)
-        self.sink.mqtt = self.iot.client                   # Sink publish kết quả bằng chính client này
-        self.engine = Engine(self.predictor, self.sink, args)
+        self.sink = Sink(self.predictor, min_conf=args.min_conf, no_gate=args.no_gate, topic=args.topic,
+                         save_dir=new_log_dir() if args.save else None,
+                         mqtt=self.iot.client)             # Sink publish kết quả bằng chính client của Iot
+        self.engine = Engine(self.sink, args)
 
     def info(self) -> dict:
         return {"model": self.predictor.describe(), "labels": [{"slug": s, "text": t} for s, t in self.predictor.labels],
@@ -219,9 +221,9 @@ def make_handler(app: App):
         def __init__(self, *a, **kw):
             super().__init__(*a, directory=str(WEB_DIR), **kw)
 
-        def log_message(self, fmt, *a):          # bỏ log mỗi khung; chỉ in lỗi
-            if not (a and str(a[1]).startswith(("2", "3"))):
-                super().log_message(fmt, *a)
+        def log_request(self, code="-", size="-"):   # bỏ log mỗi khung; chỉ in yêu cầu lỗi (4xx, 5xx)
+            if not str(getattr(code, "value", code)).startswith(("2", "3")):
+                super().log_request(code, size)
 
         def end_headers(self):
             self.send_header("Cache-Control", "no-store")
@@ -237,7 +239,7 @@ def make_handler(app: App):
 
         def _body(self) -> bytes:
             n = int(self.headers.get("Content-Length") or 0)
-            if n > MAX_FRAME_BYTES:
+            if not 0 <= n <= MAX_FRAME_BYTES:      # số âm sẽ làm rfile.read() chờ tới khi đóng kết nối
                 raise ValueError("ảnh quá lớn")
             return self.rfile.read(n)
 
@@ -268,9 +270,11 @@ def make_handler(app: App):
                     ok = app.iot.ack()
                     return self._json({"ok": ok, "error": None if ok else "chưa nối được MQTT broker"})
                 return self._json({"error": "không có API này"}, HTTPStatus.NOT_FOUND)
-            except LookupError as e:
+            except SessionEnded as e:
                 return self._json({"error": str(e)}, HTTPStatus.CONFLICT)
-            except (ValueError, KeyError) as e:
+            except KeyError as e:                 # thiếu tham số trên URL
+                return self._json({"error": f"thiếu tham số {e}"}, HTTPStatus.BAD_REQUEST)
+            except ValueError as e:
                 return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
 
     return Handler
@@ -280,17 +284,10 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Web demo nhận diện ký hiệu + ESP32 qua MQTT.")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--host", default="127.0.0.1", help="0.0.0.0 để máy khác trong mạng mở được (camera cần HTTPS)")
-    p.add_argument("--run", default=str(DEFAULT_RUN), help="thư mục run có model.tflite + config.json")
-    p.add_argument("--ensemble", nargs="+", metavar="RUN_GLOB", help="nhiều run, trung bình xác suất")
+    add_recognition_args(p)
     p.add_argument("--mqtt", default="localhost:1883", metavar="HOST[:PORT]", help="MQTT broker (mặc định localhost)")
     p.add_argument("--no-mqtt", action="store_true", help="không nối MQTT")
-    p.add_argument("--topic", default="sign/prediction")
-    p.add_argument("--min-conf", type=float, default=0.6, help="độ tin cậy top-1 dưới mức này thì không gửi ESP32")
-    p.add_argument("--no-gate", action="store_true", help="không loại đoạn không thấy tay / cổ tay không rõ / quá dài")
-    p.add_argument("--end-hold", type=float, default=0.7, help="giây cổ tay ở tư thế nghỉ để coi là hết ký hiệu")
-    p.add_argument("--max-sign", type=float, default=6.0, help="ký hiệu dài hơn (giây) thì cắt cưỡng bức")
     p.add_argument("--save", action="store_true", help="ghi mỗi ký hiệu (.npy, .json) vào data/live_log/")
-    p.add_argument("--mediapipe-model", default=str(kp.DEFAULT_MODEL_PATH))
     args = p.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)
 
