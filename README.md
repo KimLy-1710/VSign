@@ -67,7 +67,7 @@ Requires Python 3.10+ and a webcam.
 pip install -r requirements.txt
 ```
 
-The MediaPipe model (`models/holistic_landmarker.task`) is downloaded automatically the first time it's needed.
+This installs MediaPipe, TensorFlow (pinned to 2.21.0, used to run `model.tflite` in `infer_live.py` and `demo_server.py`) and paho-mqtt. Training needs `requirements-train.txt` on top (scikit-learn, matplotlib). The MediaPipe model (`models/holistic_landmarker.task`) is downloaded automatically the first time it's needed.
 
 ## Usage
 
@@ -127,7 +127,7 @@ python train.py --all                                # 3 models × 3 feature set
 - **Normalization:** keypoints are centered on the shoulders and scaled by shoulder width.
 - **Augmentation:** time stretch, scale, shift, small rotation, noise, and mirroring (`pose_hands` and `upper_xy`).
 
-Each run is saved to `runs/<time>_<model>_<features>/`: `model.keras`, `model.tflite`, `config.json`, `metrics.json`, `confusion_matrix.png`, and `classification_report.txt`. All runs are compared in `runs/results.csv`.
+Each run is saved to `runs/<time>_<model>_<features>/`: `model.keras`, `model.tflite`, `config.json`, `metrics.json`, `confusion_matrix.png`, and `classification_report.txt`. All runs are compared in `runs/results.csv`. Test scores come from the TFLite model: `test_accuracy` is top-1, `test_top3` counts a sample as correct when the true sign is among the 3 most likely. An existing `results.csv` keeps its columns, so start a new `--runs-dir` (or move the old file) to get the `test_top3` column there; `metrics.json` always has it.
 
 > The inference service must call `features.preprocess(seq, config["features"])` on each (30, 1662) sequence before the model, exactly as in training.
 
@@ -152,7 +152,7 @@ To check the pipeline repeatably, run it on video files or web app zips (`video.
 .venv/bin/python infer_live.py --video my_clip.mp4 --show                         # with the preview window
 ```
 
-On the 119 session-2 test clips (`data/drive_check/*/buoi2`), this live pipeline cuts exactly one sign per clip and scores 85.7% top-1 / 93.3% top-3 with the default model, the same as `train.py` on the imported test set (86.6% / 96.6% with the 5-seed ensemble). Played back as one continuous stream per signer, it finds 59/59 and 60/60 signs.
+On the 119 session-2 test clips (`data/drive_check/*/buoi2`), this live pipeline cuts exactly one sign per clip and scores 85.7% top-1 / 93.3% top-3 with the default model (86.6% / 96.6% with the 5-seed ensemble). `train.py` gets the same top-1 on the imported test set (102/119) but 94.1% top-3 (112/119): the two differ on one clip, `baotran_s2_09_dau_…103503-226`, which is wrong at top-1 either way. The live segmenter places the 30-frame window slightly differently from `import_web_takes.py` (rest pose from the latest frames instead of the whole clip), and that moves the true label from second place out of the top 3. Played back as one continuous stream per signer, it finds 59/59 and 60/60 signs.
 
 **Ignoring movement that is not a sign.** The model always picks one of the 30 signs, even when nobody is signing. When the hands are out of frame or only the face is visible, MediaPipe still *guesses* where the shoulders and wrists are, the guesses jitter, and the segmenter takes that for a sign (live logs showed 80–90% confidence for segments with no hand in any frame). So before the model runs, `segment.reject_reason` drops a segment when a hand is seen in fewer than 40% of its sign frames, when the median wrist visibility is below 0.6, when it was force-cut for being longer than `--max-sign`, or when the sign part is shorter than 0.6 s (the shortest real sign is 0.76 s; a 0.3 s twitch came out as *Mua* 93% live). On the 323 segments cut from real takes in `data/drive_check`, the lowest values are 48% and 0.87 and none is force-cut, so no real sign is dropped; of the 12 segments logged while not signing, 11 were dropped (9 with no hand in any frame, 4 force-cut, some both) and the 12th, with the hands in view, came out at 40% confidence, below the MQTT threshold, so none reached the ESP32. Dropped segments are printed as `bỏ qua …` and never published. `--no-gate` turns this off.
 
@@ -170,7 +170,7 @@ Junk segments in live use often scored 70–81%, so a higher threshold such as `
 
 ### Web demo
 
-`demo_server.py` runs the same pipeline behind a web page (`demo/`), for presenting the whole system. The browser only captures the camera: it crops the center square (not mirrored), sends each frame as a JPEG, and draws what comes back. The server runs MediaPipe Holistic, `LiveSegmenter` and the model exactly like `infer_live.py`, so results are the same. The page shows the skeleton, the rest/signing state with the activity bar, and the pipeline from camera to ESP32 lighting up step by step. The recognized sign is shown only on the ESP32's OLED: the server publishes each result to `sign/prediction` and sends the browser just a count of signs sent (the terminal still prints each result). The page also shows whether the ESP32 is online and the alarm state, sounds a siren in the browser during an alarm, and its *Xác nhận báo động* button acknowledges the alarm on the device (it replaces the Node-RED dashboard for the demo). Only the standard library is needed on top of `requirements.txt`.
+`demo_server.py` runs the same pipeline behind a web page (`demo/`), for presenting the whole system. The browser only captures the camera: it crops the center square (not mirrored), sends each frame as a JPEG, and draws what comes back. The server runs MediaPipe Holistic, `LiveSegmenter` and the model exactly like `infer_live.py`, so results are the same. The page shows the skeleton, the rest/signing state with the activity bar, and the pipeline from camera to ESP32 lighting up step by step. The recognized sign is shown only on the ESP32's OLED: the server publishes each result to `sign/prediction` and sends the browser just a count of signs sent (the terminal still prints each result). The page also shows whether the ESP32 is online and the alarm state, sounds a siren in the browser during an alarm, and its *Xác nhận báo động* button acknowledges the alarm on the device (it replaces the Node-RED dashboard for the demo). It needs nothing beyond `requirements.txt` (the web server is Python's standard `http.server`).
 
 ```bash
 .venv/bin/python demo_server.py                  # then open http://localhost:8000 in Chrome or Safari

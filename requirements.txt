@@ -1,4 +1,6 @@
 # mediapipe kéo theo numpy và opencv-contrib-python (đã có cửa sổ hiển thị).
 mediapipe==1.2.3
+# Chạy model.tflite trong infer_live.py và demo_server.py (tf.lite.Interpreter). 2.21.0 là bản đã chạy được mô hình hiện tại.
+tensorflow==2.21.0
 # infer_live.py --mqtt: gửi kết quả tới ESP32 / Node-RED qua Mosquitto.
 paho-mqtt==2.2.0

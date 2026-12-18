@@ -1,5 +1,6 @@
 # Huấn luyện mô hình (train.py) — không cần MediaPipe/OpenCV.
-# TensorFlow ≥ 2.16 có sẵn bản cho Mac Apple Silicon (chạy CPU, không cần tensorflow-metal).
-tensorflow>=2.16
+# TensorFlow có sẵn bản cho Mac Apple Silicon (chạy CPU, không cần tensorflow-metal).
+# Cùng phiên bản với requirements.txt: bản đã chạy được mô hình hiện tại trên máy phát triển.
+tensorflow==2.21.0
 scikit-learn
 matplotlib
