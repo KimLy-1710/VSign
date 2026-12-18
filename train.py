@@ -19,6 +19,7 @@ Kết quả mỗi thí nghiệm nằm trong runs/<thời gian>_<mô hình>_<đ�
   model.keras, model.tflite, config.json (nhãn + cách tiền xử lý cho dịch vụ suy luận),
   metrics.json, history.csv, confusion_matrix.png, classification_report.txt
 Bảng so sánh các lần chạy: runs/results.csv
+Độ chính xác test tính từ dự đoán của model.tflite; test_top3 = nhãn đúng nằm trong 3 dự đoán cao nhất.
 """
 from __future__ import annotations
 
@@ -46,7 +47,7 @@ warnings.filterwarnings("ignore", message=r"(?s).*tf.lite.Interpreter is depreca
 ROOT = Path(__file__).resolve().parent
 MODELS = ("lstm", "gru", "transformer")
 RESULT_FIELDS = ["run", "model", "features", "params", "train_n", "val_n", "test_n", "test_source", "epochs",
-                 "val_accuracy", "test_accuracy", "test_precision", "test_recall", "test_f1",
+                 "val_accuracy", "test_accuracy", "test_top3", "test_precision", "test_recall", "test_f1",
                  "keras_ms", "tflite_ms", "tflite_kb", "train_minutes"]
 
 
@@ -215,6 +216,11 @@ def time_keras(model, x1: np.ndarray, n: int = 100) -> float:
     return (time.perf_counter() - t) / n * 1000
 
 
+def topk_accuracy(probs: np.ndarray, y: np.ndarray, k: int) -> float:
+    """Tỉ lệ mẫu có nhãn đúng nằm trong k xác suất cao nhất (k = 1 là accuracy thường)."""
+    return float(np.mean([t in np.argsort(-p)[:k] for p, t in zip(probs, y)]))
+
+
 def tflite_predict(path: Path, xs: np.ndarray) -> tuple[np.ndarray, float]:
     """Dự đoán từng mẫu bằng TFLite; trả về (xác suất, ms trung bình mỗi mẫu)."""
     import tensorflow as tf
@@ -303,6 +309,7 @@ def run_experiment(args, model_name: str, feature_set: str, labels, samples, spl
     keras_ms = time_keras(model, x_test[:1])
 
     acc = float((pred == y[te]).mean())
+    top3 = topk_accuracy(probs, y[te], 3)
     p, r, f1, _ = precision_recall_fscore_support(y[te], pred, labels=range(n_cls), average="macro", zero_division=0)
     cm = confusion_matrix(y[te], pred, labels=range(n_cls))
     save_confusion(cm, names, out / "confusion_matrix.png",
@@ -317,7 +324,7 @@ def run_experiment(args, model_name: str, feature_set: str, labels, samples, spl
     metrics = {
         "run": run, "model": model_name, "features": feature_set, "params": int(model.count_params()),
         "train_n": len(tr), "val_n": len(va), "test_n": len(te), "test_source": test_source, "epochs": epochs_run,
-        "val_accuracy": round(val_acc, 4), "test_accuracy": round(acc, 4), "test_precision": round(float(p), 4),
+        "val_accuracy": round(val_acc, 4), "test_accuracy": round(acc, 4), "test_top3": round(top3, 4), "test_precision": round(float(p), 4),
         "test_recall": round(float(r), 4), "test_f1": round(float(f1), 4), "keras_ms": round(keras_ms, 2),
         "tflite_ms": round(tflite_ms, 2), "tflite_kb": round(tfl.stat().st_size / 1024, 1),
         "train_minutes": round(minutes, 2),
@@ -325,7 +332,7 @@ def run_experiment(args, model_name: str, feature_set: str, labels, samples, spl
     (out / "metrics.json").write_text(json.dumps({**metrics, "seed": args.seed, "tflite_keras_agreement": agree}, indent=2),
                                       encoding="utf-8")
     dataio.append_csv(Path(args.runs_dir) / "results.csv", RESULT_FIELDS, metrics, bom=False)
-    print(f"→ val {val_acc:.1%} | test {acc:.1%} | F1 {f1:.3f} | TFLite {tflite_ms:.1f} ms "
+    print(f"→ val {val_acc:.1%} | test {acc:.1%} (top-3 {top3:.1%}) | F1 {f1:.3f} | TFLite {tflite_ms:.1f} ms "
           f"({metrics['tflite_kb']} KB) | {epochs_run} epoch, {minutes:.1f} phút | {out}")
     return metrics
 

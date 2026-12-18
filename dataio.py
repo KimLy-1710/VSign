@@ -44,11 +44,16 @@ def write_csv(path: Path, fields: list[str], rows: list[dict], bom: bool = True)
 
 
 def append_csv(path: Path, fields: list[str], row: dict, bom: bool = True) -> None:
-    """Thêm một dòng; file chưa có thì tạo kèm dòng tiêu đề (BOM để Excel đọc đúng tiếng Việt)."""
+    """Thêm một dòng; file chưa có thì tạo kèm dòng tiêu đề (BOM để Excel đọc đúng tiếng Việt).
+    File đã có thì ghi theo đúng các cột của dòng tiêu đề sẵn có (cột mới bị bỏ qua, cột thiếu để trống),
+    để thêm cột vào `fields` không làm lệch các dòng cũ."""
     path = Path(path)
     new = not path.exists()
+    if not new:
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            fields = next(csv.reader(f), None) or fields
     with path.open("a", newline="", encoding="utf-8-sig" if new and bom else "utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=fields)
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         if new:
             w.writeheader()
         w.writerow(row)
