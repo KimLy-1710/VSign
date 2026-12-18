@@ -45,8 +45,9 @@ constexpr char TOPIC_STATUS_PREFIX[] = "vsign/device/";
 constexpr const char* EMERGENCY_LABELS[] = {"cuu", "giup"};
 // Chỉ báo động khi mô hình chắc chắn (sure = true) và độ tin cậy top-1 từ mức này trở lên.
 constexpr float ALERT_MIN_CONF = 0.6f;
-// Chuông kêu tối đa bao lâu nếu chưa ai xác nhận; sau đó tắt chuông, LED vẫn nháy chờ xác nhận.
-constexpr uint32_t ALERT_SILENCE_MS = 60000;
+// Chuông kêu và LED nháy nhanh tối đa bao lâu nếu chưa ai xác nhận (5 phút); sau đó tắt chuông, LED chớp chậm chờ
+// xác nhận và gửi mail "chưa ai phản hồi". Ký hiệu khẩn cấp lặp lại thì đếm lại từ đầu.
+constexpr uint32_t ALERT_SILENCE_MS = 5UL * 60 * 1000;
 // Giữ nút lâu chừng này khi đang bình thường = tự bấm SOS (báo động thủ công).
 constexpr uint32_t SOS_HOLD_MS = 2000;
 

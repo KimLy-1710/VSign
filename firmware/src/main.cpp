@@ -108,7 +108,7 @@ void showNotice(const char* l1, const char* l2, uint32_t ms) {
   noticeUntil = millis() + ms;
 }
 
-// event: boot | triggered | repeat | silenced | ack ; by: button | dashboard | timeout
+// event: boot | sync | triggered | repeat | silenced | ack ; by: button | dashboard | timeout
 void publishAlert(const char* event, const char* by = "") {
   JsonDocument d;
   d["device"] = deviceId;
