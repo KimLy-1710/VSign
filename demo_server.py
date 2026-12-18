@@ -11,8 +11,8 @@ thêm một ký hiệu (để sơ đồ luồng sáng lên) hay vừa bỏ qua m
 
 Xử lý từng khung giống hệt infer_live.py (và lúc tạo dữ liệu train): khung CHƯA lật gương, cắt vuông giữa,
 MediaPipe Holistic Python, segment.LiveSegmenter, features.preprocess, model.tflite. Trình duyệt chỉ lấy hình và hiển
-thị, nên kết quả trên web và trên infer_live.py là như nhau. Server dùng thư viện chuẩn (http.server), không cần
-cài thêm gì ngoài requirements.txt.
+thị, nên kết quả trên web và trên infer_live.py là như nhau. Server dùng thư viện chuẩn (http.server); chỉ cần
+các gói trong requirements.txt (MediaPipe, TensorFlow để chạy model.tflite, paho-mqtt).
 
 Cách dùng:
     python demo_server.py                        # http://localhost:8000, MQTT localhost:1883

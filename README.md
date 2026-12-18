@@ -67,7 +67,7 @@ Requires Python 3.10+ and a webcam.
 pip install -r requirements.txt
 ```
 
-The MediaPipe model (`models/holistic_landmarker.task`) is downloaded automatically the first time it's needed.
+This installs MediaPipe, TensorFlow (pinned to 2.21.0, used to run `model.tflite` in `infer_live.py` and `demo_server.py`) and paho-mqtt. Training needs `requirements-train.txt` on top (scikit-learn, matplotlib). The MediaPipe model (`models/holistic_landmarker.task`) is downloaded automatically the first time it's needed.
 
 ## Usage
 
@@ -170,7 +170,7 @@ Junk segments in live use often scored 70–81%, so a higher threshold such as `
 
 ### Web demo
 
-`demo_server.py` runs the same pipeline behind a web page (`demo/`), for presenting the whole system. The browser only captures the camera: it crops the center square (not mirrored), sends each frame as a JPEG, and draws what comes back. The server runs MediaPipe Holistic, `LiveSegmenter` and the model exactly like `infer_live.py`, so results are the same. The page shows the skeleton, the rest/signing state with the activity bar, and the pipeline from camera to ESP32 lighting up step by step. The recognized sign is shown only on the ESP32's OLED: the server publishes each result to `sign/prediction` and sends the browser just a count of signs sent (the terminal still prints each result). The page also shows whether the ESP32 is online and the alarm state, sounds a siren in the browser during an alarm, and its *Xác nhận báo động* button acknowledges the alarm on the device (it replaces the Node-RED dashboard for the demo). Only the standard library is needed on top of `requirements.txt`.
+`demo_server.py` runs the same pipeline behind a web page (`demo/`), for presenting the whole system. The browser only captures the camera: it crops the center square (not mirrored), sends each frame as a JPEG, and draws what comes back. The server runs MediaPipe Holistic, `LiveSegmenter` and the model exactly like `infer_live.py`, so results are the same. The page shows the skeleton, the rest/signing state with the activity bar, and the pipeline from camera to ESP32 lighting up step by step. The recognized sign is shown only on the ESP32's OLED: the server publishes each result to `sign/prediction` and sends the browser just a count of signs sent (the terminal still prints each result). The page also shows whether the ESP32 is online and the alarm state, sounds a siren in the browser during an alarm, and its *Xác nhận báo động* button acknowledges the alarm on the device (it replaces the Node-RED dashboard for the demo). It needs nothing beyond `requirements.txt` (the web server is Python's standard `http.server`).
 
 ```bash
 .venv/bin/python demo_server.py                  # then open http://localhost:8000 in Chrome or Safari
