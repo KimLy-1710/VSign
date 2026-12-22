@@ -281,6 +281,7 @@ function eventText(e) {
   return {
     triggered: `Báo động: ${what}`,
     repeat: `Lặp lại lần ${e.count}: ${what}`,
+    held: "Giữ nút SOS: duy trì báo động",
     silenced: `Tắt còi sau ${e.active_s} s, chưa ai xác nhận`,
     ack: `Đã xác nhận bởi ${by} sau ${e.active_s} s`,
     boot: "Thiết bị khởi động",
