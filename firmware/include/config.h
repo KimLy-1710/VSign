@@ -48,7 +48,7 @@ constexpr float ALERT_MIN_CONF = 0.6f;
 // Chuông kêu và LED nháy nhanh tối đa bao lâu nếu chưa ai xác nhận (5 phút); sau đó tắt chuông, LED chớp chậm chờ
 // xác nhận và gửi mail "chưa ai phản hồi". Ký hiệu khẩn cấp lặp lại thì đếm lại từ đầu.
 constexpr uint32_t ALERT_SILENCE_MS = 5UL * 60 * 1000;
-// Giữ nút lâu chừng này khi đang bình thường = tự bấm SOS (báo động thủ công).
+// Giữ nút lâu chừng này = SOS: bật báo động thủ công, hoặc duy trì báo động đang chạy. Nhấn ngắn hơn = xác nhận, tắt.
 constexpr uint32_t SOS_HOLD_MS = 2000;
 
 // ---------------------------------------------------------------- mail báo động

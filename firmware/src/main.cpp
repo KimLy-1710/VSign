@@ -3,8 +3,9 @@
 // Nhận kết quả nhận diện từ infer_live.py (topic sign/prediction) và hiển thị chữ có dấu lên OLED.
 // Ký hiệu khẩn cấp ("Cứu", "Giúp" - xem EMERGENCY_LABELS trong config.h) bật chế độ BÁO ĐỘNG:
 // LED nháy nhanh, buzzer kêu liên tục, màn hình nhấp nháy, và gửi cảnh báo lên topic vsign/alert
-// để Node-RED hiện thông báo. Báo động kéo dài tới khi được xác nhận bằng nút BOOT trên thiết bị
-// hoặc nút "Xác nhận" trên dashboard (topic vsign/alert/ack). Giữ nút BOOT 2 s = tự bấm SOS.
+// để Node-RED hiện thông báo. Báo động kéo dài tới khi được xác nhận bằng cách nhấn ngắn nút BOOT trên
+// thiết bị hoặc nút "Xác nhận" trên dashboard (topic vsign/alert/ack). Giữ nút BOOT 2 s = SOS: bật báo động,
+// hoặc duy trì nếu đang báo động (không bao giờ tắt).
 //
 // Hai luồng FreeRTOS:
 //   - loop() (luồng mạng): WiFi, MQTT, tự kết nối lại. Có thể bị chặn vài giây khi nối lại broker.
@@ -108,7 +109,7 @@ void showNotice(const char* l1, const char* l2, uint32_t ms) {
   noticeUntil = millis() + ms;
 }
 
-// event: boot | sync | triggered | repeat | silenced | ack ; by: button | dashboard | timeout
+// event: boot | sync | triggered | repeat | held | silenced | ack ; by: button | dashboard | timeout
 void publishAlert(const char* event, const char* by = "") {
   JsonDocument d;
   d["device"] = deviceId;
@@ -166,7 +167,7 @@ void mailAlarm(const char* kind, const char* by = "") {
              "Nguyên nhân: %s.\n"
              "Thời điểm: %s.\n\n"
              "Hãy liên lạc hoặc đến hỗ trợ ngay. Thiết bị đang kêu chuông và nháy đèn; báo động tắt khi có người "
-             "nhấn nút BOOT trên thiết bị hoặc nút Xác nhận trên dashboard.\n\n"
+             "nhấn ngắn nút BOOT trên thiết bị (đừng giữ lâu) hoặc nút Xác nhận trên dashboard.\n\n"
              "-- \nThư tự động từ thiết bị VSign.\n",
              deviceId, cause, when);
   } else if (strcmp(kind, "ack") == 0) {
@@ -210,6 +211,13 @@ void raiseAlarm(const char* label, const char* text, float conf, const char* sou
   }
 }
 
+// Giữ nút SOS khi đang báo động: duy trì, kêu lại từ đầu (kể cả khi chuông đã tự tắt). Không gửi thêm mail.
+void holdAlarm() {
+  al.soundSince = millis();
+  al.state = Alarm::Active;
+  publishAlert("held", "button");
+}
+
 void ackAlarm(const char* by) {
   if (al.state == Alarm::Idle) return;
   al.state = Alarm::Idle;
@@ -250,7 +258,10 @@ void handleEvent(const Event& ev) {
 }
 
 // Nút: đọc mỗi 10 ms, chống dội 30 ms.
-// Nhấn-thả: xác nhận báo động (hoặc xem trạng thái mạng khi bình thường). Giữ SOS_HOLD_MS: SOS / xác nhận.
+// Nhấn-thả: xác nhận và tắt báo động (hoặc xem trạng thái mạng khi bình thường).
+// Giữ SOS_HOLD_MS: bật SOS, hoặc duy trì báo động đang chạy.
+// Báo động bật lên SAU khi đã bắt đầu nhấn (AI nhận ra "Cứu" giữa chừng) thì thả tay không tắt nó: người dùng
+// nhấn lúc chưa có báo động nên không phải đang xác nhận. Muốn tắt thì nhấn thêm lần nữa.
 void pollButton(uint32_t now) {
   static bool stable = HIGH, lastRaw = HIGH, consumed = false;
   static uint32_t rawAt = 0, pressAt = 0;
@@ -263,11 +274,12 @@ void pollButton(uint32_t now) {
     stable = raw;
     Serial.printf("[BTN] %s\n", stable == LOW ? "nhấn" : "thả");
     if (stable == LOW) {
-      pressAt = now;
+      pressAt = rawAt;         // lúc chạm nút thật, không phải lúc chống dội xong
       consumed = false;
     } else if (!consumed) {
       if (al.state != Alarm::Idle) {
-        ackAlarm("button");
+        // Báo động phải có trước khi nhấn ít nhất 100 ms (nhanh hơn thì chưa ai kịp phản ứng với chuông).
+        if (now - al.since >= now - pressAt + 100) ackAlarm("button");
       } else {
         char l2[24];
         snprintf(l2, sizeof l2, "%s", wifiUp ? WiFi.localIP().toString().c_str() : "chưa có WiFi");
@@ -278,7 +290,7 @@ void pollButton(uint32_t now) {
   if (stable == LOW && !consumed && now - pressAt >= SOS_HOLD_MS) {
     consumed = true;
     if (al.state == Alarm::Idle) raiseAlarm("sos", "SOS", 1.0f, "button");
-    else ackAlarm("button");
+    else holdAlarm();
   }
 }
 
