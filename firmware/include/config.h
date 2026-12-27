@@ -24,6 +24,10 @@ constexpr int BUZZER_ON = HIGH;
 #ifndef BUZZER_PASSIVE
 #define BUZZER_PASSIVE 0
 #endif
+// Âm lượng buzzer chủ động, 1-100 %. 100 = kêu hết cỡ (mặc định). Bản test kêu nhỏ: pio run -e quiet -t upload
+#ifndef BUZZER_VOLUME
+#define BUZZER_VOLUME 100
+#endif
 
 // Nút bấm: mặc định dùng nút BOOT có sẵn trên DevKit (GPIO0, nhấn = LOW), không cần lắp thêm.
 // Nút ngoài: nối GPIO -> nút -> GND rồi đổi số chân (chân có pull-up trong, tránh GPIO34-39).

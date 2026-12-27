@@ -189,11 +189,12 @@ void mailAlarm(const char* kind, const char* by = "") {
 
 void raiseAlarm(const char* label, const char* text, float conf, const char* source) {
   uint32_t now = millis();
+  // Bốn trường này luôn thuộc cùng một ký hiệu: ký hiệu mới nhất.
+  strlcpy(al.label, label, sizeof al.label);
+  strlcpy(al.text, text, sizeof al.text);
+  strlcpy(al.source, source, sizeof al.source);
+  al.conf = conf;
   if (al.state == Alarm::Idle) {
-    strlcpy(al.label, label, sizeof al.label);
-    strlcpy(al.text, text, sizeof al.text);
-    strlcpy(al.source, source, sizeof al.source);
-    al.conf = conf;
     al.count = 1;
     al.since = now;
     al.soundSince = now;
@@ -204,7 +205,6 @@ void raiseAlarm(const char* label, const char* text, float conf, const char* sou
     mailAlarm("triggered");      // chỉ gửi một thư mỗi lần báo động; ký hiệu lặp lại không gửi thêm
   } else {                     // đang báo động: ký hiệu lặp lại -> kêu lại từ đầu
     al.count++;
-    al.conf = max(al.conf, conf);
     al.soundSince = now;
     al.state = Alarm::Active;
     publishAlert("repeat");
@@ -305,7 +305,12 @@ void setBuzzer(bool on, uint16_t freq) {
 #else
   (void)freq;
   if (on == curOn) return;
+#if BUZZER_VOLUME < 100
+  uint32_t duty = on ? 255 * BUZZER_VOLUME / 100 : 0;   // kêu nhỏ: xung 25 kHz (tai không nghe được), điện áp trung bình thấp
+  ledcWrite(PIN_BUZZER, BUZZER_ON == HIGH ? duty : 255 - duty);
+#else
   digitalWrite(PIN_BUZZER, on ? BUZZER_ON : !BUZZER_ON);
+#endif
 #endif
   curOn = on;
 }
@@ -497,6 +502,11 @@ void setup() {
   pinMode(PIN_LED_ONBOARD, OUTPUT);
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, !BUZZER_ON);
+#if !BUZZER_PASSIVE && BUZZER_VOLUME < 100
+  ledcAttach(PIN_BUZZER, 25000, 8);
+  ledcWrite(PIN_BUZZER, BUZZER_ON == HIGH ? 0 : 255);
+  Serial.printf("[BUZ] bản test: âm lượng %d%%\n", BUZZER_VOLUME);
+#endif
   pinMode(PIN_BUTTON, INPUT_PULLUP);
 
   uint64_t mac = ESP.getEfuseMac();
